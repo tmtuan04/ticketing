@@ -1,0 +1,27 @@
+# Cluster kind cho Phase 4: mỗi "node" là một container Docker chạy kubelet + containerd bên trong.
+# Tạo:  kind create cluster --config deploy/k8s/kind-config.yaml
+# Xóa:  kind delete cluster --name ticketing
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ticketing
+nodes:
+  # Control-plane chạy API server, scheduler, etcd. Ingress controller sẽ được đặt lên node này
+  # (nhãn ingress-ready) vì chỉ node này map cổng 80/443 ra máy host.
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 80
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 443
+        protocol: TCP
+  # 2 worker để replica của cùng một service có thể nằm trên node khác nhau
+  # (kiểm tra topologySpreadConstraints, kill cả node khi test chaos).
+  - role: worker
+  - role: worker

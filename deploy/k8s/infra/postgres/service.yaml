@@ -1,0 +1,33 @@
+# Hai Service cho cùng một pod:
+# - postgres-headless (clusterIP: None): "governing service" bắt buộc của StatefulSet, cho pod
+#   một DNS cố định postgres-0.postgres-headless.ticketing.svc.
+# - postgres (ClusterIP): địa chỉ client dùng (postgres:5432). IP ảo không đổi khi pod được tạo
+#   lại, nên client không phụ thuộc vào cache DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-headless
+  labels:
+    app: postgres
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres

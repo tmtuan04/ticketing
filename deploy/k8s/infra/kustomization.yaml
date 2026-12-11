@@ -1,0 +1,12 @@
+# Hạ tầng dùng chung (Postgres, Redis; Redpanda thêm ở B3), tách khỏi các service để có thể
+# xóa/dựng lại service mà không đụng tới dữ liệu.
+# Apply: `make k8s-infra`. Không dùng `kubectl apply -k` trực tiếp được, vì configMapGenerator
+# của postgres đọc deploy/postgres/init.sql nằm ngoài thư mục này (dùng chung với compose), nên
+# phải build bằng `kubectl kustomize --load-restrictor LoadRestrictionsNone`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ticketing
+resources:
+  - namespace.yaml
+  - postgres
+  - redis

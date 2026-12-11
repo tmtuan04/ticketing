@@ -55,6 +55,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
+	// Job migrate trên K8s chạy cùng image: /inventory migrate (xem migrate.go).
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(migrateUp())
+	}
 
 	// [Go] Mẫu phổ biến: main() chỉ gọi run() và xử lý lỗi một chỗ. Lý do: os.Exit() thoát
 	// ngay lập tức và KHÔNG chạy các lệnh `defer`, nên ta để mọi defer (đóng pool, đóng redis...)

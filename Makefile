@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-images k8s-deploy
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -143,3 +143,66 @@ loadtest:
 
 verify:
 	node loadtest/verify.mjs
+
+# ---- Phase 4: Kubernetes trên kind (deploy/k8s/) ----
+# Tắt stack compose trước (`make down`) để đủ RAM. Mọi lệnh kubectl ghim context của cluster kind
+# để không lỡ tay apply vào cluster khác.
+K8S_CLUSTER := ticketing
+KUBECTL := kubectl --context kind-$(K8S_CLUSTER)
+K8S_NS := ticketing
+
+# Tạo cluster nếu chưa có (1 control-plane + 2 worker)
+k8s-up:
+	@kind get clusters | grep -qx $(K8S_CLUSTER) || kind create cluster --config deploy/k8s/kind-config.yaml
+
+# Xóa cả cluster, kể cả mọi PVC/dữ liệu
+k8s-down:
+	kind delete cluster --name $(K8S_CLUSTER)
+
+# Postgres + Redis. --load-restrictor: init.sql dùng chung với compose nằm ngoài deploy/k8s/infra
+k8s-infra:
+	@test -f deploy/k8s/infra/postgres/postgres.env || cp deploy/k8s/infra/postgres/postgres.env.example deploy/k8s/infra/postgres/postgres.env
+	$(KUBECTL) kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/infra | $(KUBECTL) apply -f -
+	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/postgres --timeout=180s
+	$(KUBECTL) -n $(K8S_NS) rollout status deployment/redis --timeout=120s
+
+# psql vào Postgres trong cluster (Git Bash/mintty có thể cần thêm `winpty` ở đầu)
+k8s-psql:
+	$(KUBECTL) -n $(K8S_NS) exec -it postgres-0 -- psql -U app
+
+# Service đã có manifest trong deploy/k8s/base (thêm dần theo các bước B2, B4)
+K8S_SERVICES := inventory
+K8S_BUILD := deploy/k8s/.build
+
+# Build image rồi nạp thẳng vào các node của kind (không cần registry). Tag = git SHA, thêm
+# -dirty-<giờ> khi còn thay đổi chưa commit, để mỗi lần build là một tag mới và rollout luôn
+# có thay đổi thật (không dùng :latest). Tag được ghi vào $(K8S_BUILD)/tag cho k8s-deploy.
+k8s-images:
+	@mkdir -p $(K8S_BUILD)
+	@tag=$$(git rev-parse --short HEAD); \
+	if [ -n "$$(git status --porcelain)" ]; then tag=$$tag-dirty-$$(date +%Y%m%d%H%M%S); fi; \
+	for s in $(K8S_SERVICES); do \
+		echo ">> ticketing/$$s:$$tag"; \
+		docker build -q -t ticketing/$$s:$$tag -f services/$$s/Dockerfile . || exit 1; \
+		kind load docker-image ticketing/$$s:$$tag --name $(K8S_CLUSTER) || exit 1; \
+	done; \
+	echo $$tag > $(K8S_BUILD)/tag
+
+# Sinh $(K8S_BUILD)/kustomization.yaml (base + tag image), chạy các Job migrate tới Complete
+# (Job không sửa được nên xóa Job cũ trước), rồi mới apply phần còn lại và chờ rollout.
+k8s-deploy:
+	@test -f $(K8S_BUILD)/tag || { echo "chưa có image: chạy make k8s-images trước"; exit 1; }
+	@tag=$$(cat $(K8S_BUILD)/tag); { \
+		echo "# Sinh bởi make k8s-deploy, không sửa tay."; \
+		echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
+		echo "kind: Kustomization"; \
+		echo "resources: [../base]"; \
+		echo "images:"; \
+		for s in $(K8S_SERVICES); do printf '  - name: ticketing/%s\n    newTag: "%s"\n' $$s $$tag; done; \
+	} > $(K8S_BUILD)/kustomization.yaml; echo ">> image tag $$tag"
+	$(KUBECTL) -n $(K8S_NS) delete job -l app.kubernetes.io/component=migrate --ignore-not-found
+	$(KUBECTL) apply -k $(K8S_BUILD) -l app.kubernetes.io/component=migrate
+	@$(KUBECTL) -n $(K8S_NS) wait --for=condition=complete job -l app.kubernetes.io/component=migrate --timeout=180s \
+		|| { $(KUBECTL) -n $(K8S_NS) logs -l app.kubernetes.io/component=migrate --tail=20; exit 1; }
+	$(KUBECTL) apply -k $(K8S_BUILD)
+	@for s in $(K8S_SERVICES); do $(KUBECTL) -n $(K8S_NS) rollout status deployment/$$s --timeout=180s || exit 1; done

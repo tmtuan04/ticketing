@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service.yaml
+  - statefulset.yaml
+
+configMapGenerator:
+  # Cùng file với compose (tạo 5 DB). Tên ConfigMap có hậu tố hash, kustomize tự sửa tham chiếu
+  # trong StatefulSet. Lưu ý: image postgres chỉ chạy init script khi thư mục dữ liệu còn trống,
+  # nên sửa init.sql sau lần khởi tạo đầu tiên không có tác dụng (phải xóa PVC).
+  - name: postgres-init
+    files:
+      - init.sql=../../../postgres/init.sql
+
+secretGenerator:
+  # postgres.env bị gitignore; `make k8s-infra` chép từ postgres.env.example nếu chưa có.
+  # Tắt hậu tố hash để các service (B2, B4) tham chiếu Secret theo tên cố định từ kustomization
+  # khác. Đổi lại: sửa mật khẩu ở đây không tự rollout pod, và cũng không đổi mật khẩu của DB đã
+  # khởi tạo (POSTGRES_PASSWORD chỉ dùng ở lần init đầu tiên).
+  - name: postgres-auth
+    envs:
+      - postgres.env
+    options:
+      disableNameSuffixHash: true

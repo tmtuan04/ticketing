@@ -1,0 +1,65 @@
+# Inventory: gRPC :50051 + reaper chạy nền. B2 chạy 1 replica; nhiều replica, Service headless
+# cho gRPC load balancing và drain khi tắt pod là việc của B5.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+  labels:
+    app: inventory
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inventory
+  template:
+    metadata:
+      labels:
+        app: inventory
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # user nonroot của distroless
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: inventory
+          image: ticketing/inventory
+          ports:
+            - name: grpc
+              containerPort: 50051
+          envFrom:
+            - configMapRef:
+                name: inventory-config
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/inventory_db?sslmode=disable
+          # gRPC probe có sẵn của K8s: kubelet gọi grpc.health.v1.Health/Check (service ""),
+          # thay cho subcommand `healthcheck` dùng ở compose. Health hiện luôn SERVING khi process
+          # sống; tách readiness theo Postgres là việc của B5.
+          readinessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "2"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

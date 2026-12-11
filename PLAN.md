@@ -216,7 +216,7 @@ deploy/k8s/
 - **Image:** tag theo git SHA, build rồi `kind load docker-image` (không cần registry). Không dùng tag `latest` để rollout luôn có thay đổi thật.
 
 ### 4.2 Điều chỉnh code cho chạy trên K8s
-Phần lớn đã có sẵn (inventory có gRPC health server, `hs.Shutdown()` rồi `GracefulStop()` khi nhận SIGTERM, log JSON ra stdout). Cần bổ sung:
+Phần lớn đã có sẵn (inventory có gRPC health server, `hs.Shutdown()` rồi `GracefulStop()` khi nhận SIGTERM, log JSON ra stdout). Kiểm tra lại lúc bắt đầu Phase 4: gateway đã có `trust proxy` (`TRUST_PROXY`), cả ba service Nest đã gọi `enableShutdownHooks()`, Dockerfile Nest đã có target `migrate` dùng lại được cho Job; còn thiếu là khoảng chờ giữa `hs.Shutdown()` và `GracefulStop()` (hiện gọi liền nhau) và migration Go vẫn mount thư mục `migrations/` từ host vào image `migrate/migrate`. Cần bổ sung:
 - **Migration thành Job:** Go nhúng migrations bằng `embed` + `golang-migrate` source `iofs`, thêm subcommand `inventory migrate` (cùng image nên schema luôn khớp code). Nest chạy `prisma migrate deploy` trong Job. golang-migrate có advisory lock nên chạy trùng cũng an toàn.
 - **Drain khi tắt pod:** sau khi chuyển health sang `NOT_SERVING` cần chờ vài giây cho endpoint bị gỡ khỏi Service rồi mới `GracefulStop`. Image distroless không có `sleep`, nên dùng `lifecycle.preStop.sleep` native (K8s ≥ 1.30) hoặc thêm `SHUTDOWN_DRAIN_DELAY` trong app. `terminationGracePeriodSeconds` phải lớn hơn tổng drain + shutdown timeout.
 - **Nest:** `app.enableShutdownHooks()`, endpoint health bằng `@nestjs/terminus` (HTTP cho gateway/payment, gRPC health cho catalog). Consumer kafkajs phải `disconnect()` khi tắt để rebalance nhanh.
@@ -237,12 +237,40 @@ Phần lớn đã có sẵn (inventory có gRPC health server, `hs.Shutdown()` r
 ### 4.5 Kiểm thử Phase 4
 - Từ cluster trống, `make k8s-up k8s-images k8s-infra k8s-deploy` → mọi pod `Ready`, Job migrate `Complete`.
 - Postman collection chạy qua ingress (`postman collection run` với environment K8s) → PASS.
-- **k6 chạy trong cluster** (Job, hoặc k6-operator) để không bị nghẽn ở port-forward, sau đó chạy `verify.sql` của Phase 3.
+- **k6 chạy trong cluster** (Job, hoặc k6-operator) để không bị nghẽn ở port-forward, sau đó chạy `loadtest/verify.mjs` của Phase 3 (17 bất biến; Phase 3 đã thay `verify.sql` bằng script này).
 - **Rolling update giữa lúc tải:** `kubectl rollout restart deploy/inventory` khi `contention.js` đang chạy → bất biến vẫn PASS, tỉ lệ lỗi 5xx gần 0 (nhờ readiness + drain).
 - **Chaos:** `kubectl delete pod` payment/order giữa Saga → pod mới lên và Saga tiếp tục. Kill pod Redis → hold vẫn đúng (chỉ chậm hơn vì đi thẳng Postgres).
 - Scale inventory lên 3 replica → tải chia đều giữa các pod (kiểm tra qua log hoặc số request mỗi pod), chứng minh client-side load balancing hoạt động.
 
-**Hoàn thành Phase 4 khi:** chạy được các kịch bản trên và `docs/k8s.md` ghi lại kiến trúc triển khai, lệnh dựng cluster và kết quả kiểu: *"Rolling update inventory dưới tải 5.000 VU: 0 vé bán vượt, lỗi < X%"*.
+### 4.6 Chia bước thực hiện (B0–B8)
+Nguyên tắc: mỗi bước chỉ thêm **một nhóm khái niệm K8s mới** và phải chạy được (có tiêu chí "xong khi") rồi mới sang bước sau, để khi lỗi thì biết lỗi nằm ở lớp nào. Không viết hết manifest rồi mới apply.
+
+**M8: chạy được trên K8s**
+
+| Bước | Làm gì | Học khái niệm | Xong khi |
+|---|---|---|---|
+| B0 | Cài `kind`, `helm`; `kind-config.yaml` (1 control-plane + 2 worker); deploy thử nginx bỏ đi | cluster, node, Pod, Deployment, `get/describe/logs/port-forward`, desired state | Xóa pod thì pod mới tự lên; nginx truy cập được qua port-forward |
+| B1 | Postgres (StatefulSet + PVC + Secret, `init.sql` qua ConfigMap) và Redis | StatefulSet, PVC, Service, ConfigMap, Secret | Xóa pod Postgres, pod mới lên mà dữ liệu còn nguyên |
+| B2 | Riêng inventory: nhúng migration (`embed` + `iofs`, subcommand `inventory migrate`), Job migrate, Deployment + Service, gRPC probe | Job, Deployment, probe, image tag + `kind load` | Job `Complete`; gọi được `HoldSeats` qua port-forward + `grpcurl` |
+| B3 | Redpanda bằng Helm chart + Job tạo topic (số partition ≥ số replica tối đa) | Helm, values | `rpk topic list` trong cluster thấy đủ topic + `*.dlq` |
+| B4 | catalog, order, payment, gateway (Job `prisma migrate deploy`), Ingress cho gateway + route payment; mang theo `keepAliveTimeout`/backlog của M7 | Ingress, kết nối giữa các service | Postman collection qua ingress PASS (1 replica/service) |
+| B5 | 2–3 replica: Service headless + `round_robin`, `MaxConnectionAge`, drain (`preStop.sleep`/`SHUTDOWN_DRAIN_DELAY`), tách readiness/liveness/startup | rolling update, endpoint, gRPC LB | Scale inventory lên 3 → request chia đều; `rollout restart` dưới tải nhẹ không có lỗi |
+
+**Trạng thái B0–B1 (đã xong):** B0: cluster kind `ticketing` (1 control-plane có nhãn `ingress-ready` + map cổng 80/443, 2 worker), `make k8s-up`/`k8s-down`. B1: `deploy/k8s/infra/` (namespace `ticketing`), `make k8s-infra` rồi `make k8s-psql`. Postgres là StatefulSet 1 replica + PVC 5Gi (local-path), Service headless `postgres-headless` cho StatefulSet và ClusterIP `postgres` cho client; `init.sql` dùng chung file với compose qua `configMapGenerator`, nên phải build bằng `kubectl kustomize --load-restrictor LoadRestrictionsNone` (Makefile lo việc này, `kubectl apply -k` trực tiếp sẽ lỗi); Secret `postgres-auth` sinh từ `postgres.env` (gitignore, chép từ `postgres.env.example`), tắt hậu tố hash để service khác tham chiếu theo tên. Chạy bằng uid 70 thay cho root, `/dev/shm` 256Mi, startup/readiness/liveness bằng `pg_isready` qua TCP, `preStop` dừng kiểu `fast` vì SIGTERM của K8s là smart shutdown (chờ pool tự ngắt mãi rồi bị SIGKILL). Đã kiểm chứng: xóa pod `postgres-0` → pod mới (uid khác) lên sau ~6s, dữ liệu còn, log ghi `database system was shut down` (tắt sạch, không crash recovery); pod khác gọi được `postgres:5432` và `redis:6379`. Khác plan: (1) Redis là Deployment `strategy: Recreate` thay cho StatefulSet: không có PVC thì StatefulSet không thêm gì, còn Recreate tránh lúc rolling update có 2 Redis cùng nhận request; tắt RDB/AOF; (2) secret là file `postgres.env` riêng của infra thay cho một file `.env.k8s` chung (secret của app thêm ở B4). Lưu ý: PV local-path gắn với một node, nên Postgres chỉ lên lại được trên đúng node đó (kill cả node ở M9 thì Postgres sẽ chờ node quay lại).
+
+**Trạng thái B2 (đã xong):** inventory nhúng migration (`migrations/embed.go`, `//go:embed *.sql`) và có subcommand `inventory migrate` (`cmd/server/migrate.go`: golang-migrate source `iofs` + driver `pgx5`, đổi scheme `postgres://` → `pgx5://`, `ErrNoChange` không phải lỗi; dùng chung bảng `schema_migrations` với CLI migrate của compose nên hai cách chạy dùng lẫn được). Compose vẫn giữ job `migrate/migrate` mount thư mục như cũ. Manifest ở `deploy/k8s/base/inventory/`: Job `inventory-migrate` (cùng image, `restartPolicy: Never` để giữ pod lỗi xem log, nhãn `app: inventory-migrate` để Service không chọn nhầm pod Job), Deployment 1 replica với gRPC probe native (readiness + liveness), ClusterIP `inventory:50051`, ConfigMap `inventory-config` có hậu tố hash; `DATABASE_URL` ghép từ Secret `postgres-auth` bằng `$(POSTGRES_USER)`/`$(POSTGRES_PASSWORD)`; chạy uid 65532, `readOnlyRootFilesystem`, drop mọi capability. `make k8s-images` build + `kind load`, tag = git SHA (thêm `-dirty-<giờ>` nếu còn thay đổi chưa commit), ghi vào `deploy/k8s/.build/tag`; `make k8s-deploy` sinh `deploy/k8s/.build/kustomization.yaml` (gitignore, `resources: [../base]` + `images`), xóa Job migrate cũ (Job không sửa được), apply riêng Job (`-l app.kubernetes.io/component=migrate`) và chờ `Complete`, rồi mới apply phần còn lại: pod code mới chỉ lên khi schema đã mới. Đã kiểm chứng: Job `Complete` sau 3s, chạy `k8s-deploy` lần hai vẫn PASS (migrate `no change`, Deployment `unchanged`); port-forward + `grpcurl`: Health `SERVING`, `InitEventInventory` → `HoldSeats` user 1 thành công, user 2 cùng ghế → `unavailable`, `ListSeatAvailability` thấy ghế `HELD`. Khác plan: Job migrate nằm cùng thư mục với service (`base/inventory/`) thay cho `base/jobs/`, để mỗi service tự chứa đủ manifest.
+
+**M9: chịu được sự cố dưới tải**
+
+| Bước | Làm gì | Xong khi |
+|---|---|---|
+| B6 | Kustomize overlays `dev`/`loadtest`, metrics-server + HPA, PDB, topology spread, NetworkPolicy; cân nhắc `limit_req` ở ingress (cắt tải rẻ hơn 429 của gateway, xem M7) | HPA scale khi tải; pod lạ không gọi được inventory/Postgres |
+| B7 | k6 chạy trong cluster (Job), `verify.mjs` chạy trong cluster | 3 kịch bản của Phase 3 chạy được, verify 17/17 PASS |
+| B8 | Rolling update + kill pod giữa lúc tải, ghi kết quả vào `deploy/k8s/README.md` | Các kịch bản 4.5 PASS, có số đo |
+
+Tài nguyên: Docker Desktop (WSL2) đang có ~7,65 GB RAM / 12 vCPU trên máy 16 GB. Khi làm K8s phải tắt stack compose (`make down`) và các project khác để giải phóng RAM; trước B7/B8 cân nhắc nâng `memory` trong `%USERPROFILE%\.wslconfig`.
+
+**Hoàn thành Phase 4 khi:** chạy được các kịch bản trên và `deploy/k8s/README.md` (không dùng `docs/` vì bị gitignore) ghi lại kiến trúc triển khai, lệnh dựng cluster và kết quả kiểu: *"Rolling update inventory dưới tải 5.000 VU: 0 vé bán vượt, lỗi < X%"*.
 
 ---
 
@@ -263,4 +291,4 @@ Phần lớn đã có sẵn (inventory có gRPC health server, `hs.Shutdown()` r
 7. M6: Saga nhánh lỗi, DLQ, chaos.
 8. M7: k6 + verify + docs.
 9. M8: K8s: cluster kind + hạ tầng + manifest, migration Job, probe/drain, gRPC load balancing.
-10. M9: K8s: HPA/PDB/NetworkPolicy, k6 trong cluster, rolling update và chaos dưới tải, `docs/k8s.md`.
+10. M9: K8s: HPA/PDB/NetworkPolicy, k6 trong cluster, rolling update và chaos dưới tải, `deploy/k8s/README.md`. Chi tiết từng bước: mục 4.6 (M8 = B0–B5, M9 = B6–B8).

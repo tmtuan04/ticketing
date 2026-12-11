@@ -1,0 +1,15 @@
+# ClusterIP thường: đủ cho 1 replica. Với nhiều replica nó chỉ cân bằng theo kết nối, mà gRPC
+# giữ một kết nối HTTP/2 lâu dài, nên B5 sẽ thêm Service headless cho client tự cân bằng.
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory
+  labels:
+    app: inventory
+spec:
+  selector:
+    app: inventory
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc
