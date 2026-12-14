@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/health"
 	// [Go] Đặt alias khi import: tên package gốc là grpc_health_v1, ta gọi nó là healthpb.
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 
 	// Code Go sinh ra từ file .proto (thư mục gen/go ở gốc repo).
@@ -146,11 +147,20 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	// Interceptor = middleware của gRPC: chạy bao quanh mọi RPC (log, bắt panic...).
-	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)))
+	srv := grpc.NewServer(
+		// Interceptor = middleware của gRPC: chạy bao quanh mọi RPC (log, bắt panic...).
+		grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)),
+		// Client tự cân bằng tải (round_robin trên DNS của Service headless) chỉ biết danh sách
+		// pod lúc resolve DNS. Đóng mỗi kết nối sau MaxConnectionAge (gửi GOAWAY, RPC đang chạy
+		// có thêm Grace để xong) buộc client resolve lại định kỳ và thấy pod mới khi scale.
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge:      cfg.MaxConnectionAge,
+			MaxConnectionAgeGrace: 10 * time.Second,
+		}),
+	)
 	// Đăng ký implementation của InventoryService (định nghĩa trong .proto) vào server.
 	inventoryv1.RegisterInventoryServiceServer(srv, grpcserver.New(svc, log))
-	// Health service chuẩn của gRPC: để docker healthcheck / load balancer hỏi "còn sống không".
+	// Health service chuẩn của gRPC: để docker healthcheck / K8s probe hỏi "còn sống không".
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(srv, hs)
 	reflection.Register(srv) // cho grpcurl gọi thử mà không cần file .proto
@@ -163,6 +173,10 @@ func run() error {
 	// `func() { ... }` là hàm ẩn danh (closure), dùng được biến bên ngoài như ctx, cfg, log.
 	var wg sync.WaitGroup
 	wg.Go(func() { reaper.New(svc, cfg.ReaperInterval, cfg.ReaperBatchSize, log).Run(ctx) })
+	// Readiness theo Postgres, hỏi bằng tên service (K8s readinessProbe), xem readiness.go.
+	wg.Go(func() {
+		grpcserver.WatchReadiness(ctx, hs, inventoryv1.InventoryService_ServiceDesc.ServiceName, pool, 5*time.Second, log)
+	})
 
 	// srv.Serve chặn (block) cho tới khi server dừng, nên chạy nó trong goroutine riêng,
 	// còn goroutine chính đi xuống dưới chờ tín hiệu tắt.

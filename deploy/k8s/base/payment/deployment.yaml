@@ -8,7 +8,7 @@ metadata:
   labels:
     app: payment
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: payment
@@ -17,6 +17,8 @@ spec:
       labels:
         app: payment
     spec:
+      # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -61,6 +63,14 @@ spec:
               port: http
             periodSeconds: 10
             failureThreshold: 3
+          # Drain khi tắt pod: lúc pod chuyển Terminating, K8s rút nó khỏi Endpoints/DNS và chạy
+          # preStop. Ngủ 5s cho các bên đang định tuyến (Traefik, kube-proxy, client gRPC resolve DNS)
+          # kịp bỏ pod này, rồi mới gửi SIGTERM để app dừng nhận và chờ request dở chạy xong.
+          # Dùng sleep native của K8s (>= 1.30) vì image distroless không có lệnh sleep.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           resources:
             requests:
               cpu: 100m

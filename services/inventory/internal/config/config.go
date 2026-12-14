@@ -29,6 +29,7 @@ type Config struct {
 	ReaperInterval   time.Duration // chu kỳ reaper quét hold hết hạn
 	ReaperBatchSize  int32         // số hold tối đa reaper xử lý trong một transaction
 	LogLevel         slog.Level    // debug | info | warn | error
+	MaxConnectionAge time.Duration // đóng kết nối gRPC sau khoảng này để client resolve lại DNS (K8s scale)
 }
 
 // Load đọc config từ env. Gom TẤT CẢ lỗi lại rồi trả một lần, để người chạy thấy hết các biến
@@ -51,6 +52,7 @@ func Load() (Config, error) {
 	c.ReaperInterval = duration("REAPER_INTERVAL", 5*time.Second, &errs)
 	// [Go] Go không tự ép kiểu số; int -> int32 phải viết rõ int32(...).
 	c.ReaperBatchSize = int32(integer("REAPER_BATCH_SIZE", 500, &errs))
+	c.MaxConnectionAge = duration("GRPC_MAX_CONNECTION_AGE", 30*time.Second, &errs)
 
 	// slog.Level biết tự parse "debug"/"info"/"warn"/"error" qua method UnmarshalText.
 	// [Go] []byte("...") chuyển string sang mảng byte.

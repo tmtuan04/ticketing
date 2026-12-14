@@ -10,9 +10,9 @@ configMapGenerator:
     literals:
       - PORT=3000
       - REDIS_URL=redis://redis:6379
-      - INVENTORY_GRPC_URL=inventory:50051
-      - CATALOG_GRPC_URL=catalog:50052
-      - ORDER_GRPC_URL=order:50053
+      - INVENTORY_GRPC_URL=inventory-headless:50051
+      - CATALOG_GRPC_URL=catalog-headless:50052
+      - ORDER_GRPC_URL=order-headless:50053
       # Gateway đứng sau đúng một proxy (Traefik): tin X-Forwarded-For của 1 hop, để rate limit
       # theo IP thấy IP client thay vì IP của pod Traefik.
       - TRUST_PROXY=1

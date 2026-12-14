@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e k8s-lbtest
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -258,3 +258,10 @@ k8s-e2e:
 		--env-var "baseUrl=http://localhost/api" --env-var "paymentUrl=http://localhost/pay" \
 		-i "0. Health" -i "1. Auth" -i "2. Admin catalog" -i "3. Browse (public)" \
 		-i "4. Holds" -i "5. Orders" -i "6. Payment" -i "7. Saga"
+
+# Kiểm thử B5 (cần một event đã publish, vd sau make k8s-e2e), xem deploy/k8s/test/lbtest.sh:
+#   make k8s-lbtest                                  đo RPC mỗi pod inventory nhận (vd sau `kubectl scale deploy/inventory --replicas=3`)
+#   make k8s-lbtest mode=roll deploys="inventory gateway"   rolling restart giữa lúc tải, đếm request lỗi
+mode ?= count
+k8s-lbtest:
+	bash deploy/k8s/test/lbtest.sh $(mode) $(deploys)

@@ -9,5 +9,5 @@ configMapGenerator:
   - name: catalog-config
     literals:
       - GRPC_PORT=50052
-      - INVENTORY_GRPC_URL=inventory:50051
+      - INVENTORY_GRPC_URL=inventory-headless:50051
       - LOG_LEVEL=info

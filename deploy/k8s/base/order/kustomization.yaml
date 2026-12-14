@@ -9,8 +9,8 @@ configMapGenerator:
   - name: order-config
     literals:
       - GRPC_ADDR=:50053
-      - INVENTORY_GRPC_URL=inventory:50051
-      - CATALOG_GRPC_URL=catalog:50052
+      - INVENTORY_GRPC_URL=inventory-headless:50051
+      - CATALOG_GRPC_URL=catalog-headless:50052
       # PAYMENT_TIMEOUT + HOLD_BUFFER phải <= MAX_HOLD_EXTENSION của inventory (mặc định 15m)
       - PAYMENT_TIMEOUT=10m
       - HOLD_BUFFER=2m

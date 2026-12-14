@@ -1,3 +1,9 @@
+# Hai Service cho cùng các pod order:
+# - order (ClusterIP): một IP ảo, kube-proxy chia tải theo KẾT NỐI. gRPC giữ một kết nối HTTP/2 lâu
+#   dài nên mọi RPC của một client dồn vào một pod (đo ở B5: 100% vào 1 trong 3 pod inventory).
+#   Giữ lại cho port-forward/grpcurl.
+# - order-headless (clusterIP: None): DNS trả IP của từng pod đang Ready; client gRPC trong cluster
+#   dùng tên này với round_robin để tự chia RPC đều cho các pod (cân bằng tải phía client).
 apiVersion: v1
 kind: Service
 metadata:
@@ -5,6 +11,21 @@ metadata:
   labels:
     app: order
 spec:
+  selector:
+    app: order
+  ports:
+    - name: grpc
+      port: 50053
+      targetPort: grpc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-headless
+  labels:
+    app: order
+spec:
+  clusterIP: None
   selector:
     app: order
   ports:
