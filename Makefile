@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-images k8s-deploy
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -159,12 +159,29 @@ k8s-up:
 k8s-down:
 	kind delete cluster --name $(K8S_CLUSTER)
 
-# Postgres + Redis. --load-restrictor: init.sql dùng chung với compose nằm ngoài deploy/k8s/infra
+# Chart Redpanda ghim phiên bản; đổi thì sửa cả image của deploy/k8s/infra/redpanda-topics-job.yaml
+REDPANDA_CHART := 26.3.2
+
+# Postgres + Redis (kustomize), Redpanda (Helm) rồi Job tạo topic.
+# --load-restrictor: init.sql dùng chung với compose nằm ngoài deploy/k8s/infra
 k8s-infra:
 	@test -f deploy/k8s/infra/postgres/postgres.env || cp deploy/k8s/infra/postgres/postgres.env.example deploy/k8s/infra/postgres/postgres.env
 	$(KUBECTL) kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/infra | $(KUBECTL) apply -f -
 	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/postgres --timeout=180s
 	$(KUBECTL) -n $(K8S_NS) rollout status deployment/redis --timeout=120s
+	@helm repo list 2>/dev/null | grep -q '^redpanda' || helm repo add redpanda https://charts.redpanda.com
+	helm upgrade --install redpanda redpanda/redpanda --version $(REDPANDA_CHART) \
+		--kube-context kind-$(K8S_CLUSTER) -n $(K8S_NS) \
+		-f deploy/k8s/infra/redpanda-values.yaml --wait --timeout 10m
+	$(KUBECTL) -n $(K8S_NS) delete job redpanda-topics --ignore-not-found
+	$(KUBECTL) apply -f deploy/k8s/infra/redpanda-topics-job.yaml
+	@$(KUBECTL) -n $(K8S_NS) wait --for=condition=complete job/redpanda-topics --timeout=180s \
+		|| { $(KUBECTL) -n $(K8S_NS) logs job/redpanda-topics --tail=30; exit 1; }
+	@$(KUBECTL) -n $(K8S_NS) logs job/redpanda-topics
+
+# rpk trong pod broker, vd: make k8s-rpk args="topic list"
+k8s-rpk:
+	$(KUBECTL) -n $(K8S_NS) exec redpanda-0 -c redpanda -- rpk $(args)
 
 # psql vào Postgres trong cluster (Git Bash/mintty có thể cần thêm `winpty` ở đầu)
 k8s-psql:

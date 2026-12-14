@@ -1,0 +1,54 @@
+# Tạo topic cho Saga sau khi chart Redpanda đã lên (`make k8s-infra` apply file này sau `helm
+# upgrade --install --wait`). Tương đương job redpanda-init của compose, khác ở số partition.
+#
+# Số partition = số replica tối đa của một consumer group: mỗi partition chỉ giao cho một consumer
+# trong group, consumer thừa sẽ ngồi chơi. Chọn 6 (compose dùng 3) để order/payment scale tới
+# 6 replica mà không phải thêm partition: thêm partition về sau làm đổi partition của key
+# order_id, message mới và cũ của cùng một đơn có thể nằm ở hai partition, mất thứ tự.
+#
+# Chạy lại an toàn: topic đã tồn tại thì bỏ qua, sau đó kiểm tra lại số partition. Job không
+# sửa được sau khi tạo nên Makefile xóa Job cũ trước khi apply.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redpanda-topics
+  namespace: ticketing
+  labels:
+    app: redpanda-topics
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: redpanda-topics
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: rpk
+          # Cùng phiên bản với broker (appVersion của chart ghim trong Makefile).
+          image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+          command: ["/bin/bash", "-ec"]
+          env:
+            - name: RPK_BROKERS
+              value: redpanda.ticketing.svc.cluster.local:9093
+            - name: PARTITIONS
+              value: "6"
+          args:
+            - |
+              main="payment.commands payment.events order.events"
+              dlq="payment.commands.dlq payment.events.dlq"
+              # rpk báo lỗi TOPIC_ALREADY_EXISTS nếu đã có: bỏ qua, kiểm tra ở dưới.
+              rpk topic create $main -p "$PARTITIONS" -r 1 || true
+              rpk topic create $dlq -p 1 -r 1 || true
+              for t in $main; do
+                n=$(rpk topic describe "$t" --print-partitions | tail -n +2 | wc -l)
+                echo "$t: $n partition"
+                [ "$n" -ge "$PARTITIONS" ] || { echo "$t có $n partition, cần >= $PARTITIONS"; exit 1; }
+              done
+              for t in $dlq; do rpk topic describe "$t" > /dev/null; echo "$t: ok"; done
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

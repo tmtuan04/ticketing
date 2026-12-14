@@ -1,0 +1,60 @@
+# Values cho Helm chart chính chủ redpanda/redpanda (phiên bản chart ghim trong Makefile: REDPANDA_CHART).
+# Mặc định của chart nhắm tới production (3 broker, TLS bằng cert-manager, NodePort ra ngoài,
+# 2,5Gi RAM/broker, tuning cần quyền privileged); ở đây thu về một broker cho máy dev, giống
+# `--mode dev-container` của compose nhưng vẫn giữ fsync (không bật unsafe_bypass_fsync).
+# Cài: `make k8s-infra` (helm upgrade --install redpanda ... -n ticketing).
+#
+# Client trong cluster dùng: redpanda.ticketing.svc.cluster.local:9093 (cổng Kafka nội bộ của
+# chart là 9093, khác 9092 của compose). Admin API: :9644.
+
+statefulset:
+  replicas: 1
+  # Chart mặc định tạo PDB maxUnavailable 1; với 1 broker nghĩa là drain node vẫn được phép
+  # tắt broker. Chấp nhận cho dev: Redpanda có PVC nên dữ liệu còn, producer/consumer tự retry.
+
+# Một nhân, "overprovisioned": không ghim CPU và không busy-poll, vì kind chia CPU chung với
+# mọi container khác. Thiếu cờ này Redpanda ăn trọn 1 core kể cả lúc rảnh.
+resources:
+  cpu:
+    cores: 1
+    overprovisioned: true
+  memory:
+    container:
+      # Chart dành ~80% cho Redpanda; 1,5Gi giống giới hạn của profile load test ở compose.
+      max: 1.5Gi
+
+storage:
+  persistentVolume:
+    enabled: true
+    size: 5Gi
+
+# Chỉ dùng trong cluster: không TLS, không SASL, không mở NodePort ra ngoài.
+tls:
+  enabled: false
+auth:
+  sasl:
+    enabled: false
+external:
+  enabled: false
+
+listeners:
+  # Hệ thống chỉ dùng Kafka API; tắt Schema Registry và HTTP Proxy cho đỡ tài nguyên.
+  schemaRegistry:
+    enabled: false
+  http:
+    enabled: false
+
+# Console là pod riêng; tắt cho đỡ RAM. Cần xem topic/message thì dùng rpk trong pod broker
+# (`kubectl exec redpanda-0 -c redpanda -- rpk topic consume ...`).
+console:
+  enabled: false
+
+# Tuner aio chạy init container privileged để sửa sysctl của node; không cần cho dev.
+tuning:
+  tune_aio_events: false
+
+config:
+  cluster:
+    # Giống compose: topic phải được tạo trước với đúng số partition (Job redpanda-topics),
+    # producer gửi nhầm tên topic thì lỗi thay vì âm thầm tạo topic 1 partition.
+    auto_create_topics_enabled: false
