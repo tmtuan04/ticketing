@@ -153,15 +153,26 @@ K8S_NS := ticketing
 
 # Ingress controller (ghim phiên bản chart). Traefik thay cho ingress-nginx đã ngừng bảo trì.
 TRAEFIK_CHART := 43.2.0
+# Nguồn số liệu CPU/RAM cho HPA và `kubectl top`
+METRICS_SERVER_CHART := 3.14.0
+# CNI thay kindnet để NetworkPolicy có hiệu lực (xem deploy/k8s/kind-config.yaml).
+CALICO_VERSION := v3.33.1
 
-# Tạo cluster nếu chưa có (1 control-plane + 2 worker), rồi cài Traefik lên node control-plane
+# Tạo cluster nếu chưa có (1 control-plane + 2 worker) cùng CNI Calico, rồi cài Traefik lên node control-plane
 # (nhận cổng 80 của máy host, xem deploy/k8s/infra/traefik-values.yaml).
 k8s-up:
 	@kind get clusters | grep -qx $(K8S_CLUSTER) || kind create cluster --config deploy/k8s/kind-config.yaml
+	$(KUBECTL) apply --server-side -f https://raw.githubusercontent.com/projectcalico/calico/$(CALICO_VERSION)/manifests/calico.yaml >/dev/null
+	$(KUBECTL) -n kube-system rollout status daemonset/calico-node --timeout=5m
+	$(KUBECTL) wait --for=condition=Ready node --all --timeout=3m
 	@helm repo list 2>/dev/null | grep -q '^traefik' || helm repo add traefik https://traefik.github.io/charts
 	helm upgrade --install traefik traefik/traefik --version $(TRAEFIK_CHART) \
 		--kube-context kind-$(K8S_CLUSTER) -n traefik --create-namespace \
 		-f deploy/k8s/infra/traefik-values.yaml --wait --timeout 5m
+	@helm repo list 2>/dev/null | grep -q '^metrics-server' || helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/
+	helm upgrade --install metrics-server metrics-server/metrics-server --version $(METRICS_SERVER_CHART) \
+		--kube-context kind-$(K8S_CLUSTER) -n kube-system \
+		-f deploy/k8s/infra/metrics-server-values.yaml --wait --timeout 5m
 
 # Xóa cả cluster, kể cả mọi PVC/dữ liệu
 k8s-down:
@@ -200,6 +211,8 @@ k8s-psql:
 K8S_SERVICES := inventory order catalog payment gateway
 K8S_NEST := catalog payment gateway
 K8S_BUILD := deploy/k8s/.build
+# Overlay cho make k8s-deploy: dev (mặc định, 1 bản mỗi service), loadtest, hoặc base (2 bản).
+K8S_ENV ?= dev
 
 # Build image rồi nạp thẳng vào các node của kind (không cần registry). Tag = git SHA, thêm
 # -dirty-<giờ> khi còn thay đổi chưa commit, để mỗi lần build là một tag mới và rollout luôn
@@ -239,11 +252,11 @@ k8s-deploy:
 		echo "# Sinh bởi make k8s-deploy, không sửa tay."; \
 		echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
 		echo "kind: Kustomization"; \
-		echo "resources: [../base]"; \
+		if [ "$(K8S_ENV)" = base ]; then echo "resources: [../base]"; else echo "resources: [../overlays/$(K8S_ENV)]"; fi; \
 		echo "images:"; \
 		for s in $(K8S_SERVICES); do printf '  - name: ticketing/%s\n    newTag: "%s"\n' $$s $$tag; done; \
 		for s in $(K8S_NEST); do printf '  - name: ticketing/%s-migrate\n    newTag: "%s"\n' $$s $$tag; done; \
-	} > $(K8S_BUILD)/kustomization.yaml; echo ">> image tag $$tag"
+	} > $(K8S_BUILD)/kustomization.yaml; echo ">> image tag $$tag, overlay $(K8S_ENV)"
 	$(KUBECTL) -n $(K8S_NS) delete job -l app.kubernetes.io/component=migrate --ignore-not-found
 	$(KUBECTL) apply -k $(K8S_BUILD) -l app.kubernetes.io/component=migrate
 	@$(KUBECTL) -n $(K8S_NS) wait --for=condition=complete job -l app.kubernetes.io/component=migrate --timeout=180s \

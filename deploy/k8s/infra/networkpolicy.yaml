@@ -1,0 +1,74 @@
+# NetworkPolicy (B6) cho hạ tầng. Chỉ chặn chiều vào (ingress), chiều ra để mở: mục tiêu là một pod
+# lạ trong cluster không gọi được Postgres/Redis/Redpanda hay các service nội bộ.
+# Kubelet (probe) luôn gọi được pod trên chính node của nó, policy không ảnh hưởng probe.
+# Cần CNI thực thi được policy: cluster dùng Calico thay kindnet (xem deploy/k8s/kind-config.yaml).
+
+# Mặc định cấm mọi traffic vào pod trong namespace ticketing; từng thành phần mở đúng nguồn cần thiết.
+# Policy của các service nằm ở base/networkpolicy.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Postgres: các service (mỗi service chỉ có quyền vào DB của nó, nhưng policy không biết DB nào,
+# nên chặn theo pod) và các Job migrate.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [inventory, order, catalog, payment, gateway] }
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: migrate
+      ports:
+        - { port: 5432, protocol: TCP }
+---
+# Redis: inventory (bộ lọc hold) và gateway (đếm rate limit).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [inventory, gateway] }
+      ports:
+        - { port: 6379, protocol: TCP }
+---
+# Redpanda (cài bằng Helm vào cùng namespace): order và payment (Kafka 9093), Job tạo topic, và các
+# pod của chính chart (Job post-install gọi admin API 9644; broker với nhau qua RPC 33145).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redpanda
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redpanda
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [order, payment, redpanda-topics] }
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [redpanda, redpanda-configuration] }

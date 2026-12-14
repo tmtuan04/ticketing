@@ -4,6 +4,13 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: ticketing
+# Tắt kindnet (CNI mặc định), dùng Calico (make k8s-up cài): kindnet có engine NetworkPolicy nhưng
+# trên Docker Desktop/WSL2 kernel thiếu tính năng nftables nó cần ("netlink receive: operation not
+# supported") nên mọi policy bị bỏ qua. Calico dùng iptables nên chạy được. Pod CIDR trùng với
+# mặc định của manifest Calico (CALICO_IPV4POOL_CIDR).
+networking:
+  disableDefaultCNI: true
+  podSubnet: 192.168.0.0/16
 nodes:
   # Control-plane chạy API server, scheduler, etcd. Ingress controller sẽ được đặt lên node này
   # (nhãn ingress-ready) vì chỉ node này map cổng 80/443 ra máy host.

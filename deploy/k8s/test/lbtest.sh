@@ -15,7 +15,8 @@ EVENT=${EVENT:-$(curl -sf "http://localhost/api/events?pageSize=1" \
 
 $K delete pod lbtest --ignore-not-found >/dev/null
 $K create configmap lbtest --from-file=lbprobe.js="$DIR/lbprobe.js" --dry-run=client -o yaml | $K apply -f - >/dev/null
-$K run lbtest --restart=Never --image=grafana/k6 --overrides='{"spec":{"containers":[{"name":"lbtest","image":"grafana/k6",
+# Label loadtest: NetworkPolicy edge (base/networkpolicy.yaml) chỉ cho pod mang label này gọi gateway.
+$K run lbtest --restart=Never --image=grafana/k6 --labels=app.kubernetes.io/component=loadtest --overrides='{"spec":{"containers":[{"name":"lbtest","image":"grafana/k6",
   "args":["run","-q","/s/lbprobe.js"],
   "env":[{"name":"EVENT","value":"'"$EVENT"'"},{"name":"DURATION","value":"'"$DUR"'"},{"name":"VUS","value":"'"$VUS"'"}],
   "volumeMounts":[{"name":"s","mountPath":"/s"}]}],"volumes":[{"name":"s","configMap":{"name":"lbtest"}}]}}' >/dev/null

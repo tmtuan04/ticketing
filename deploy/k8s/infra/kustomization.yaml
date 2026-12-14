@@ -1,4 +1,4 @@
-# Hạ tầng dùng chung (Postgres, Redis; Redpanda thêm ở B3), tách khỏi các service để có thể
+# Hạ tầng dùng chung (Postgres, Redis; Redpanda cài bằng Helm ở B3) và NetworkPolicy của chúng, tách khỏi các service để có thể
 # xóa/dựng lại service mà không đụng tới dữ liệu.
 # Apply: `make k8s-infra`. Không dùng `kubectl apply -k` trực tiếp được, vì configMapGenerator
 # của postgres đọc deploy/postgres/init.sql nằm ngoài thư mục này (dùng chung với compose), nên
@@ -10,3 +10,4 @@ resources:
   - namespace.yaml
   - postgres
   - redis
+  - networkpolicy.yaml

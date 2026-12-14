@@ -6,7 +6,8 @@ metadata:
   labels:
     app: gateway
 spec:
-  replicas: 2
+  # Không ghi replicas: số bản do HPA (hpa.yaml) quyết định. Ghi ở đây thì mỗi lần
+  # `kubectl apply` sẽ đặt lại về giá trị này, giành quyền với HPA.
   selector:
     matchLabels:
       app: gateway
@@ -17,6 +18,20 @@ spec:
     spec:
       # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
       terminationGracePeriodSeconds: 30
+      # Chia đều replica lên các node (maxSkew 1): mất một worker thì service vẫn còn pod ở node kia.
+      # nodeTaintsPolicy Honor: không tính node control-plane (taint NoSchedule) là một "vùng" trống,
+      # nếu không thì scheduler đòi đặt pod lên đó để cân và pod thứ 3 sẽ kẹt Pending.
+      # matchLabelKeys pod-template-hash: chỉ tính pod cùng phiên bản, rolling update không bị kẹt
+      # vì pod cũ đang chiếm chỗ.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: gateway
+          matchLabelKeys: ["pod-template-hash"]
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

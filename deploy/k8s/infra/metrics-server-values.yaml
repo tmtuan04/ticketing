@@ -1,0 +1,9 @@
+# Values cho chart metrics-server/metrics-server (phiên bản ghim trong Makefile: METRICS_SERVER_CHART),
+# cài bởi `make k8s-up` vào kube-system. metrics-server đọc CPU/RAM của pod từ kubelet mỗi node,
+# là nguồn số liệu cho HPA và `kubectl top`.
+args:
+  # Kubelet của kind dùng chứng chỉ tự ký, không có IP của node trong SAN: bỏ kiểm tra TLS khi
+  # metrics-server gọi kubelet. Chỉ dùng cho cluster dev.
+  - --kubelet-insecure-tls
+  # Lấy số liệu mỗi 15s (mặc định của chart) để HPA phản ứng nhanh hơn khi thử tải.
+  - --metric-resolution=15s
