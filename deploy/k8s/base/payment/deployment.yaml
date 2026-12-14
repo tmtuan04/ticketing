@@ -70,6 +70,9 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 5
+            # /healthz xếp hàng chung event loop với request thật: lúc quá tải nó chậm theo, timeout
+            # 1s mặc định làm mọi replica cùng bị rút khỏi Service một lúc (đo được ở B7).
+            timeoutSeconds: 3
           # Liveness chỉ hỏi "process còn nhận kết nối không" (TCP), không phụ thuộc Postgres:
           # Postgres sập mà liveness dùng /healthz thì mọi pod bị restart dây chuyền vô ích.
           livenessProbe:

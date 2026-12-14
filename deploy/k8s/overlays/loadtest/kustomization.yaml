@@ -15,6 +15,18 @@ patches:
       - op: replace
         path: /spec/maxReplicas
         value: 6
+  # Giới hạn CPU giống docker-compose.loadtest.yml để so được với số đo Phase 3 (loadtest/RESULTS.md):
+  # gateway 1,5 CPU (base 1, Node chạm trần ở 5.000 VU), order 1 CPU (base 2).
+  - target: { kind: Deployment, name: gateway }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: 1500m
+  - target: { kind: Deployment, name: order }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "1"
   - target: { kind: HorizontalPodAutoscaler, name: inventory }
     patch: |-
       - op: replace

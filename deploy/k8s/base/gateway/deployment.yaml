@@ -57,19 +57,22 @@ spec:
                 secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
             - name: DATABASE_URL
               value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/auth_db
+          # startupProbe hỏi /healthz (Postgres): pod chỉ nhận traffic lần đầu khi đã nối được DB.
           startupProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 2
             failureThreshold: 30
-          # /healthz kiểm tra Postgres (Redis mất vẫn phục vụ vì rate limit fail-open).
+          # Readiness bằng TCP, KHÔNG hỏi /healthz (đo ở B7): /healthz chạy chung event loop với request
+          # thật, lúc quá tải (5.000 VU) nó trễ quá cả 3s, mọi replica cùng bị rút khỏi Service và
+          # Traefik trả 503 cho ~55% request. Rút pod quá tải chỉ đẩy tải sang pod khác rồi sập dây
+          # chuyền. Postgres sập cũng không nên rút gateway: giữ ghế/đặt đơn chỉ cần gRPC + Redis,
+          # Postgres chỉ phục vụ auth. TCP do kernel nhận (backlog 4096) nên không bị event loop chặn.
           readinessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: http
             periodSeconds: 5
-          # TCP, không phụ thuộc Postgres (xem base/payment/deployment.yaml).
           livenessProbe:
             tcpSocket:
               port: http

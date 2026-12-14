@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e k8s-lbtest
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e k8s-lbtest k8s-loadtest-image k8s-seed k8s-loadtest k8s-verify
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -278,3 +278,27 @@ k8s-e2e:
 mode ?= count
 k8s-lbtest:
 	bash deploy/k8s/test/lbtest.sh $(mode) $(deploys)
+
+# Load test Phase 3 chạy trong cluster (B7), xem deploy/k8s/loadtest/run.sh. Nên deploy overlay
+# loadtest trước (rate limit nới, nhiều replica, PAYMENT_TIMEOUT 30s):
+#   K8S_ENV=loadtest make k8s-deploy
+#   make k8s-seed && make k8s-loadtest script=contention && make k8s-verify
+#   make k8s-seed && make k8s-loadtest script=full_flow && make k8s-verify
+# spike cần rate limit thật cho route giữ ghế (env ghi đè envFrom của ConfigMap, gây rolling update):
+#   $(KUBECTL) -n $(K8S_NS) set env deploy/gateway RATE_LIMIT_HOLD=10
+#   make k8s-seed && make k8s-loadtest script=spike && make k8s-verify
+#   $(KUBECTL) -n $(K8S_NS) set env deploy/gateway RATE_LIMIT_HOLD-      (trả lại mức nới của overlay)
+# Tham số k6/seed đặt như ở compose, vd VUS=2000 make k8s-loadtest script=contention.
+# Image tag cố định "local" (không đẩy đi đâu): kind load chỉ nạp lại khi nội dung đổi.
+k8s-loadtest-image:
+	docker build -q -t ticketing/loadtest:local loadtest
+	kind load docker-image ticketing/loadtest:local --name $(K8S_CLUSTER) | grep -v "already present" || true
+
+k8s-seed: k8s-loadtest-image
+	bash deploy/k8s/loadtest/run.sh seed
+
+k8s-loadtest: k8s-loadtest-image
+	bash deploy/k8s/loadtest/run.sh k6 $(script)
+
+k8s-verify: k8s-loadtest-image
+	bash deploy/k8s/loadtest/run.sh verify

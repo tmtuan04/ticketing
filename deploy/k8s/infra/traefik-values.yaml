@@ -55,10 +55,18 @@ additionalArguments:
   # keep-alive 65s (services/gateway/src/main.ts, xem M7); mặc định của Traefik là 90s, nghĩa là
   # gateway đóng socket rảnh trước, Traefik gửi request lên socket vừa bị đóng → 502.
   - --serversTransport.forwardingTimeouts.idleConnTimeout=30s
+  # Số kết nối rảnh giữ lại cho MỖI backend (mặc định 200). Load test 5.000 VU (B7) có hàng nghìn
+  # request đồng thời: kết nối vượt 200 bị đóng sau mỗi response rồi phải dial lại, Traefik ăn 5,2
+  # core chỉ để mở/đóng TCP và gateway phải accept liên tục. Tương đương `keepalive 512` (mỗi
+  # worker) của nginx gateway-lb ở compose.
+  - --serversTransport.maxIdleConnsPerHost=2000
 
+# Mỗi kết nối tốn vài chục KB (goroutine + buffer, cả phía client lẫn phía backend). Load test 5.000
+# VU (B7) mở ~6.300 kết nối cùng lúc: với limit 256Mi Traefik GC liên tục rồi bị OOMKilled, request
+# treo rồi connection refused (đo được 20 RPS). 1Gi để dư cho đỉnh đó.
 resources:
   requests:
     cpu: 100m
-    memory: 64Mi
+    memory: 128Mi
   limits:
-    memory: 256Mi
+    memory: 1Gi

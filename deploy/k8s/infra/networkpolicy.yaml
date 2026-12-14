@@ -14,7 +14,7 @@ spec:
   policyTypes: [Ingress]
 ---
 # Postgres: các service (mỗi service chỉ có quyền vào DB của nó, nhưng policy không biết DB nào,
-# nên chặn theo pod) và các Job migrate.
+# nên chặn theo pod), các Job migrate và Job seed/verify của load test.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -32,6 +32,10 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: migrate
+        # seed/verify của load test (deploy/k8s/loadtest/run.sh); pod k6 mang app=k6 nên không vào được.
+        - podSelector:
+            matchLabels:
+              app: loadtest
       ports:
         - { port: 5432, protocol: TCP }
 ---
