@@ -110,6 +110,9 @@ func run() error {
 			MaxConnectionAge:      cfg.MaxConnectionAge,
 			MaxConnectionAgeGrace: 10 * time.Second,
 		}),
+		// Cho phép client ping keepalive mỗi >= 5s (mặc định server chỉ chấp nhận 5 phút, ping dày hơn
+		// bị đóng kết nối "too_many_pings"). Client ping để phát hiện pod chết cứng (B8).
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second}),
 	)
 	orderv1.RegisterOrderServiceServer(srv, grpcserver.New(svc, log))
 	hs := health.NewServer()
@@ -213,6 +216,10 @@ func dial(addr string) (*grpc.ClientConn, error) {
 	return grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(clientServiceConfig),
+		// Ping khi có RPC đang chạy (10s là mức tối thiểu grpc-go cho phép), không có trả lời sau 3s
+		// thì coi kết nối chết: pod bị kill cứng không kịp đóng TCP, thiếu ping thì RPC gửi vào kết
+		// nối đó treo tới hết deadline (đo ở B8: 91 lỗi 504 khi kill pod order giữa full_flow).
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 3 * time.Second}),
 		grpc.WithChainUnaryInterceptor(grpcserver.PropagateRequestID()),
 	)
 }

@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e k8s-lbtest k8s-loadtest-image k8s-seed k8s-loadtest k8s-verify
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e k8s-lbtest k8s-loadtest-image k8s-seed k8s-loadtest k8s-verify k8s-chaos
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -302,3 +302,12 @@ k8s-loadtest: k8s-loadtest-image
 
 k8s-verify: k8s-loadtest-image
 	bash deploy/k8s/loadtest/run.sh verify
+
+# Sự cố giữa lúc tải (B8), xem deploy/k8s/test/chaos.sh; cần overlay loadtest. Mỗi lần tự seed + verify.
+#   make k8s-chaos scenario=roll                         rolling restart inventory rồi gateway (contention 500 req/s)
+#   SCRIPT=full_flow make k8s-chaos scenario=roll deploys="order payment catalog"   restart giữa luồng Saga
+#   make k8s-chaos scenario=saga                         kill cứng pod order, payment giữa full_flow
+#   make k8s-chaos scenario=redis                        kill cứng Redis giữa contention
+scenario ?= roll
+k8s-chaos: k8s-loadtest-image
+	bash deploy/k8s/test/chaos.sh $(scenario) $(deploys)

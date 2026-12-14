@@ -27,8 +27,12 @@ end
 return {hits, ttl, 0, 0}
 `;
 
+/** Khoảng tối thiểu giữa hai lần chủ động dựng lại kết nối Redis sau khi lệnh bị timeout. */
+const RECONNECT_INTERVAL_MS = 5_000;
+
 export class RedisThrottlerStorage implements ThrottlerStorage {
   private readonly log = new Logger(RedisThrottlerStorage.name);
+  private lastReconnect = 0;
 
   constructor(private readonly redis: Redis) {}
 
@@ -61,7 +65,23 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
       // Fail-open: rate limit là lớp bảo vệ, không phải điều kiện đúng đắn
       // (chống bán vượt nằm ở inventory). Redis sập thì cho request đi qua.
       this.log.warn(`rate limit skipped, redis error: ${(err as Error).message}`);
+      this.maybeReconnect(err as Error);
       return { totalHits: 0, timeToExpire: Math.ceil(ttl / 1000), isBlocked: false, timeToBlockExpire: 0 };
     }
+  }
+
+  /**
+   * Lệnh timeout nghĩa là kết nối có thể đã thành "lỗ đen" (pod Redis bị kill không kịp đóng TCP):
+   * ioredis không tự nhận ra, mọi lệnh sau đều chờ đủ commandTimeout. Bỏ kết nối và dựng lại (qua
+   * ClusterIP tới pod Redis mới, hoặc lỗi ngay nếu chưa có pod nào). Giới hạn 5s một lần để lúc quá
+   * tải (timeout giả do event loop trễ) không dựng lại liên tục.
+   */
+  private maybeReconnect(err: Error) {
+    if (err.message !== 'Command timed out') return;
+    const now = Date.now();
+    if (now - this.lastReconnect < RECONNECT_INTERVAL_MS) return;
+    this.lastReconnect = now;
+    this.log.warn('redis command timed out, reconnecting');
+    this.redis.disconnect(true);
   }
 }

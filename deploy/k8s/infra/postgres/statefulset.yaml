@@ -34,6 +34,22 @@ spec:
       containers:
         - name: postgres
           image: postgres:16-alpine
+          # Đo ở B8 (kill cứng pod giữa lúc tải):
+          # - tcp_keepalives_*: pod chết cứng không kịp đóng kết nối, Postgres giữ kết nối "ma" tới khi
+          #   keepalive của hệ điều hành (2 giờ) phát hiện; mỗi pod order/payment để lại 10-12 kết
+          #   nối. Rút xuống ~60s (30s + 3 x 10s).
+          # - max_connections 200 (mặc định 100): pool mỗi pod (pgx max(4, số CPU) = 12, Prisma/pg 10)
+          #   nhân số pod khi HPA giãn (gateway tới 6, inventory tới 4) vượt 100, payment nhận
+          #   "too many clients already". Compose cố định số container nên chưa từng chạm.
+          args:
+            - -c
+            - max_connections=200
+            - -c
+            - tcp_keepalives_idle=30
+            - -c
+            - tcp_keepalives_interval=10
+            - -c
+            - tcp_keepalives_count=3
           ports:
             - name: postgres
               containerPort: 5432

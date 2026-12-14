@@ -18,6 +18,11 @@ export const PROTO_LOADER_OPTIONS = { keepCase: false, longs: String, defaults: 
  */
 export const GRPC_CLIENT_CHANNEL_OPTIONS: ChannelOptions = {
   'grpc.dns_min_time_between_resolutions_ms': 1000,
+  // Keepalive (đo ở B8): khi có RPC đang chạy, ping mỗi 10s, không có trả lời sau 3s thì coi kết nối
+  // chết. Pod bị kill cứng không kịp đóng TCP; thiếu ping, RPC gửi vào kết nối đó treo tới hết
+  // deadline (91 lỗi 504 khi kill pod order giữa full_flow). Server Go cho phép ping mỗi >= 5s.
+  'grpc.keepalive_time_ms': 10_000,
+  'grpc.keepalive_timeout_ms': 3_000,
   'grpc.service_config': JSON.stringify({
     loadBalancingConfig: [{ round_robin: {} }],
     // Ngừng retry khi lỗi nhiều (upstream sập thật): mỗi lỗi trừ 1 token, mỗi thành công cộng 0,1;

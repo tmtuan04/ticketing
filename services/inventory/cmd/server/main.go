@@ -122,7 +122,17 @@ func run() error {
 	}
 
 	// --- Redis ------------------------------------------------------------------
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
+	// Redis chỉ là lớp lọc nhanh nên phải thất bại nhanh để còn đi tiếp xuống Postgres. Mặc định của
+	// go-redis (đọc/ghi chờ 3s, thử lại 3 lần) làm mỗi lần giữ ghế chờ quá deadline 3s của gateway
+	// khi Redis chết cứng (đo ở B8: kill pod Redis giữa tải → hơn 1.000 lỗi 504). Lua của ta chạy
+	// dưới 1ms nên 300ms vẫn dư rất nhiều; quá hạn thì kết nối bị bỏ, lần sau dial lại.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:         cfg.RedisAddr,
+		DialTimeout:  500 * time.Millisecond,
+		ReadTimeout:  300 * time.Millisecond,
+		WriteTimeout: 300 * time.Millisecond,
+		MaxRetries:   -1, // -1 = không thử lại (0 là mặc định 3 lần)
+	})
 	defer rdb.Close()
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
 		// Redis chỉ là lớp lọc nhanh: thiếu Redis thì chậm hơn nhưng vẫn đúng.
@@ -157,6 +167,9 @@ func run() error {
 			MaxConnectionAge:      cfg.MaxConnectionAge,
 			MaxConnectionAgeGrace: 10 * time.Second,
 		}),
+		// Cho phép client ping keepalive mỗi >= 5s (mặc định server chỉ chấp nhận 5 phút, ping dày hơn
+		// bị đóng kết nối "too_many_pings"). Client ping để phát hiện pod chết cứng (B8).
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second}),
 	)
 	// Đăng ký implementation của InventoryService (định nghĩa trong .proto) vào server.
 	inventoryv1.RegisterInventoryServiceServer(srv, grpcserver.New(svc, log))

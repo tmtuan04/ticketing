@@ -267,4 +267,4 @@ Thư viện chính:
 - [x] Phase 1: giữ ghế (gateway, catalog, inventory)
 - [x] Phase 2: Saga thanh toán, Outbox/Inbox, DLQ, chaos test
 - [x] Phase 3: load test k6 và kiểm tra bất biến
-- [ ] Phase 4: Kubernetes (kind). Chạy nhiều replica, cân bằng tải gRPC, HPA/PDB, rolling update và kill pod ngay dưới tải mà bất biến vẫn PASS
+- [x] Phase 4: Kubernetes (kind). Chạy nhiều replica, cân bằng tải gRPC, HPA/PDB, rolling update và kill pod ngay dưới tải mà bất biến vẫn PASS ([deploy/k8s/README.md](deploy/k8s/README.md))
