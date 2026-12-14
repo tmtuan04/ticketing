@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - migrate-job.yaml
+  - deployment.yaml
+  - service.yaml
+
+configMapGenerator:
+  - name: order-config
+    literals:
+      - GRPC_ADDR=:50053
+      - INVENTORY_GRPC_URL=inventory:50051
+      - CATALOG_GRPC_URL=catalog:50052
+      # PAYMENT_TIMEOUT + HOLD_BUFFER phải <= MAX_HOLD_EXTENSION của inventory (mặc định 15m)
+      - PAYMENT_TIMEOUT=10m
+      - HOLD_BUFFER=2m
+      # Cổng Kafka nội bộ của chart Redpanda là 9093 (compose: 9092)
+      - KAFKA_BROKERS=redpanda.ticketing.svc.cluster.local:9093
+      - LOG_LEVEL=info

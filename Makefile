@@ -10,7 +10,7 @@ PAYMENT_DB_URL ?= postgresql://app:app@localhost:5440/payment_db
 ORDER_DB_URL ?= postgres://app:app@localhost:5440/order_db?sslmode=disable
 ORDER_MIGRATIONS := services/order/migrations
 
-.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy
+.PHONY: up down reset logs ps proto proto-lint sqlc migrate migrate-inventory migrate-inventory-down migrate-inventory-new migrate-gateway migrate-catalog migrate-payment migrate-order migrate-order-down migrate-order-new test test-short test-inventory test-order test-gateway test-catalog test-payment e2e web web-build loadtest-up loadtest-down seed loadtest verify k8s-up k8s-down k8s-infra k8s-psql k8s-rpk k8s-images k8s-deploy k8s-e2e
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -151,9 +151,17 @@ K8S_CLUSTER := ticketing
 KUBECTL := kubectl --context kind-$(K8S_CLUSTER)
 K8S_NS := ticketing
 
-# Tạo cluster nếu chưa có (1 control-plane + 2 worker)
+# Ingress controller (ghim phiên bản chart). Traefik thay cho ingress-nginx đã ngừng bảo trì.
+TRAEFIK_CHART := 43.2.0
+
+# Tạo cluster nếu chưa có (1 control-plane + 2 worker), rồi cài Traefik lên node control-plane
+# (nhận cổng 80 của máy host, xem deploy/k8s/infra/traefik-values.yaml).
 k8s-up:
 	@kind get clusters | grep -qx $(K8S_CLUSTER) || kind create cluster --config deploy/k8s/kind-config.yaml
+	@helm repo list 2>/dev/null | grep -q '^traefik' || helm repo add traefik https://traefik.github.io/charts
+	helm upgrade --install traefik traefik/traefik --version $(TRAEFIK_CHART) \
+		--kube-context kind-$(K8S_CLUSTER) -n traefik --create-namespace \
+		-f deploy/k8s/infra/traefik-values.yaml --wait --timeout 5m
 
 # Xóa cả cluster, kể cả mọi PVC/dữ liệu
 k8s-down:
@@ -187,8 +195,10 @@ k8s-rpk:
 k8s-psql:
 	$(KUBECTL) -n $(K8S_NS) exec -it postgres-0 -- psql -U app
 
-# Service đã có manifest trong deploy/k8s/base (thêm dần theo các bước B2, B4)
-K8S_SERVICES := inventory
+# Service có manifest trong deploy/k8s/base. Service Nest có thêm image <svc>-migrate (target
+# `migrate` của Dockerfile, chứa prisma CLI); service Go migrate bằng chính binary.
+K8S_SERVICES := inventory order catalog payment gateway
+K8S_NEST := catalog payment gateway
 K8S_BUILD := deploy/k8s/.build
 
 # Build image rồi nạp thẳng vào các node của kind (không cần registry). Tag = git SHA, thêm
@@ -198,17 +208,33 @@ k8s-images:
 	@mkdir -p $(K8S_BUILD)
 	@tag=$$(git rev-parse --short HEAD); \
 	if [ -n "$$(git status --porcelain)" ]; then tag=$$tag-dirty-$$(date +%Y%m%d%H%M%S); fi; \
+	imgs=""; \
 	for s in $(K8S_SERVICES); do \
 		echo ">> ticketing/$$s:$$tag"; \
 		docker build -q -t ticketing/$$s:$$tag -f services/$$s/Dockerfile . || exit 1; \
-		kind load docker-image ticketing/$$s:$$tag --name $(K8S_CLUSTER) || exit 1; \
+		imgs="$$imgs ticketing/$$s:$$tag"; \
 	done; \
+	for s in $(K8S_NEST); do \
+		echo ">> ticketing/$$s-migrate:$$tag"; \
+		docker build -q --target migrate -t ticketing/$$s-migrate:$$tag -f services/$$s/Dockerfile . || exit 1; \
+		imgs="$$imgs ticketing/$$s-migrate:$$tag"; \
+	done; \
+	kind load docker-image $$imgs --name $(K8S_CLUSTER) || exit 1; \
 	echo $$tag > $(K8S_BUILD)/tag
 
 # Sinh $(K8S_BUILD)/kustomization.yaml (base + tag image), chạy các Job migrate tới Complete
 # (Job không sửa được nên xóa Job cũ trước), rồi mới apply phần còn lại và chờ rollout.
+# Secret của app: deploy/k8s/base/<svc>/secret.env (gitignore) được tạo một lần từ secret.env.example,
+# mỗi __RANDOM__ thay bằng 32 byte hex ngẫu nhiên. Đã có file thì giữ nguyên.
 k8s-deploy:
 	@test -f $(K8S_BUILD)/tag || { echo "chưa có image: chạy make k8s-images trước"; exit 1; }
+	@for ex in deploy/k8s/base/*/secret.env.example; do \
+		f=$${ex%.example}; [ -f "$$f" ] && continue; \
+		while IFS= read -r line; do \
+			case "$$line" in *__RANDOM__*) line=$${line//__RANDOM__/$$(openssl rand -hex 32)};; esac; \
+			printf '%s\n' "$$line"; \
+		done < "$$ex" > "$$f"; echo ">> tạo $$f"; \
+	done
 	@tag=$$(cat $(K8S_BUILD)/tag); { \
 		echo "# Sinh bởi make k8s-deploy, không sửa tay."; \
 		echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
@@ -216,6 +242,7 @@ k8s-deploy:
 		echo "resources: [../base]"; \
 		echo "images:"; \
 		for s in $(K8S_SERVICES); do printf '  - name: ticketing/%s\n    newTag: "%s"\n' $$s $$tag; done; \
+		for s in $(K8S_NEST); do printf '  - name: ticketing/%s-migrate\n    newTag: "%s"\n' $$s $$tag; done; \
 	} > $(K8S_BUILD)/kustomization.yaml; echo ">> image tag $$tag"
 	$(KUBECTL) -n $(K8S_NS) delete job -l app.kubernetes.io/component=migrate --ignore-not-found
 	$(KUBECTL) apply -k $(K8S_BUILD) -l app.kubernetes.io/component=migrate
@@ -223,3 +250,11 @@ k8s-deploy:
 		|| { $(KUBECTL) -n $(K8S_NS) logs -l app.kubernetes.io/component=migrate --tail=20; exit 1; }
 	$(KUBECTL) apply -k $(K8S_BUILD)
 	@for s in $(K8S_SERVICES); do $(KUBECTL) -n $(K8S_NS) rollout status deployment/$$s --timeout=180s || exit 1; done
+
+# Postman collection qua ingress (http://localhost/api, /pay). Folder 8, 9 cần HOLD_TTL/PAYMENT_TIMEOUT
+# ngắn nên không chạy ở đây (giống `make e2e` với stack compose mặc định).
+k8s-e2e:
+	postman collection run postman/ticketing-phase1.postman_collection.json \
+		--env-var "baseUrl=http://localhost/api" --env-var "paymentUrl=http://localhost/pay" \
+		-i "0. Health" -i "1. Auth" -i "2. Admin catalog" -i "3. Browse (public)" \
+		-i "4. Holds" -i "5. Orders" -i "6. Payment" -i "7. Saga"

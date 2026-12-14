@@ -1,0 +1,44 @@
+# `prisma migrate deploy` cho payment_db, giống base/catalog/migrate-job.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payment-migrate
+  labels:
+    app: payment-migrate
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: payment-migrate
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ticketing/payment-migrate
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/payment_db
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

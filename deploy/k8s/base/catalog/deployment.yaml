@@ -1,0 +1,75 @@
+# Catalog: Nest chỉ chạy gRPC :50052, có grpc.health.v1 nên dùng gRPC probe native như service Go.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  labels:
+    app: catalog
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalog
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # user node
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: catalog
+          image: ticketing/catalog
+          ports:
+            - name: grpc
+              containerPort: 50052
+          envFrom:
+            - configMapRef:
+                name: catalog-config
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/catalog_db
+          # Node khởi động chậm hơn Go (nạp module, proto): startupProbe cho tối đa 60s,
+          # liveness chỉ bắt đầu tính sau khi startup thành công.
+          startupProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        # Root filesystem chỉ đọc; Node/thư viện nào cần file tạm thì ghi vào đây.
+        - name: tmp
+          emptyDir: {}

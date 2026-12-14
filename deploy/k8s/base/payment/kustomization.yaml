@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - migrate-job.yaml
+  - deployment.yaml
+  - service.yaml
+
+configMapGenerator:
+  - name: payment-config
+    literals:
+      - PORT=3001
+      - KAFKA_BROKERS=redpanda.ticketing.svc.cluster.local:9093
+      - LOG_LEVEL=info
+
+secretGenerator:
+  # secret.env bị gitignore; `make k8s-deploy` tạo từ secret.env.example, thay __RANDOM__ bằng
+  # chuỗi ngẫu nhiên. Có hậu tố hash: đổi secret thì Deployment tự rollout.
+  - name: payment-secret
+    envs:
+      - secret.env

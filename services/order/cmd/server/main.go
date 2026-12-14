@@ -40,6 +40,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
+	// Job migrate trên K8s chạy cùng image: /order migrate (xem migrate.go).
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(migrateUp())
+	}
 	if err := run(); err != nil {
 		slog.Error("order stopped", "err", err)
 		os.Exit(1)

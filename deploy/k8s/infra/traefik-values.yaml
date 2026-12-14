@@ -1,0 +1,64 @@
+# Values cho chart traefik/traefik (phiên bản ghim trong Makefile: TRAEFIK_CHART), cài bởi `make k8s-up`
+# vào namespace traefik. Là ingress controller của cluster: đọc các tài nguyên Ingress và
+# Middleware (CRD) rồi định tuyến request từ ngoài vào Service.
+# Dùng Traefik thay cho ingress-nginx của plan vì ingress-nginx đã ngừng bảo trì từ 3/2026.
+#
+# Đường đi của request: máy host :80 → (extraPortMappings của kind-config.yaml) cổng 80 của node
+# control-plane → hostPort 80 của pod Traefik (Traefik nghe 8000 bên trong) → Service của app.
+
+deployment:
+  replicas: 1
+
+# Chỉ node control-plane map cổng 80 ra host, nên pod Traefik phải nằm đúng ở đó: chọn theo nhãn
+# ingress-ready (đặt trong kind-config.yaml) và chịu được taint NoSchedule của control-plane.
+nodeSelector:
+  ingress-ready: "true"
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+# hostPort chỉ một pod trên một node giữ được: rolling update kiểu mặc định (tạo pod mới trước)
+# sẽ kẹt Pending vì pod cũ còn giữ cổng 80. Tắt pod cũ trước (mất ingress vài giây khi nâng cấp).
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+
+ports:
+  web:
+    hostPort: 80
+  # Chưa dùng HTTPS ở môi trường dev.
+  websecure:
+    expose:
+      default: false
+
+# Không có cloud nên Service LoadBalancer sẽ Pending mãi; traffic đã vào qua hostPort.
+service:
+  spec:
+    type: ClusterIP
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+providers:
+  kubernetesIngress:
+    enabled: true
+  # Cần cho Middleware (cắt prefix /api, /pay, sau này rate limit ở B6).
+  kubernetesCRD:
+    enabled: true
+
+additionalArguments:
+  # Kết nối rảnh tới backend phải được Traefik đóng TRƯỚC khi backend tự đóng. Gateway giữ
+  # keep-alive 65s (services/gateway/src/main.ts, xem M7); mặc định của Traefik là 90s, nghĩa là
+  # gateway đóng socket rảnh trước, Traefik gửi request lên socket vừa bị đóng → 502.
+  - --serversTransport.forwardingTimeouts.idleConnTimeout=30s
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

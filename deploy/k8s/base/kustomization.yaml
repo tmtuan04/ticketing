@@ -6,3 +6,8 @@ kind: Kustomization
 namespace: ticketing
 resources:
   - inventory
+  - catalog
+  - order
+  - payment
+  - gateway
+  - ingress.yaml
