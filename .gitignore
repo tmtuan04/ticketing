@@ -16,3 +16,8 @@ docs/
 # Load test: file seed (chứa JWT) và kết quả k6 sinh ra mỗi lần chạy
 loadtest/.data/
 loadtest/results/*.json
+
+# Phase 4: secret cho K8s (chép từ *.env.example)
+deploy/k8s/**/*.env
+# kustomization sinh bởi make k8s-deploy (gắn tag image) + file tag
+deploy/k8s/.build/

@@ -1,0 +1,22 @@
+# Overlay dev (mặc định của make k8s-deploy): nhẹ RAM cho máy cá nhân. Mỗi service 1 bản, HPA của
+# gateway/inventory được co về 1 và giãn tới 3 khi có tải (đủ để thấy HPA hoạt động).
+# Cần zero-downtime khi rolling restart như đo ở B5 thì dùng base: K8S_ENV=base make k8s-deploy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+
+replicas:
+  - { name: catalog, count: 1 }
+  - { name: order, count: 1 }
+  - { name: payment, count: 1 }
+
+patches:
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3

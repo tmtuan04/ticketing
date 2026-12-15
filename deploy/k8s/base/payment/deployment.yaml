@@ -1,0 +1,108 @@
+# Payment: REST :3001 (gọi thẳng, qua ingress /pay, không qua gateway) + consumer payment.commands
+# + outbox relay + worker webhook của cổng giả lập. Webhook gọi ngược về chính pod qua
+# 127.0.0.1 (WEBHOOK_URL mặc định), không đi qua Service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+  labels:
+    app: payment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payment
+  template:
+    metadata:
+      labels:
+        app: payment
+    spec:
+      # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
+      terminationGracePeriodSeconds: 30
+      # Chia đều replica lên các node (maxSkew 1): mất một worker thì service vẫn còn pod ở node kia.
+      # nodeTaintsPolicy Honor: không tính node control-plane (taint NoSchedule) là một "vùng" trống,
+      # nếu không thì scheduler đòi đặt pod lên đó để cân và pod thứ 3 sẽ kẹt Pending.
+      # matchLabelKeys pod-template-hash: chỉ tính pod cùng phiên bản, rolling update không bị kẹt
+      # vì pod cũ đang chiếm chỗ.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: payment
+          matchLabelKeys: ["pod-template-hash"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: payment
+          image: ticketing/payment
+          ports:
+            - name: http
+              containerPort: 3001
+          envFrom:
+            - configMapRef:
+                name: payment-config
+            - secretRef:
+                name: payment-secret
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/payment_db
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          # /healthz kiểm tra Postgres: Postgres chậm/sập thì pod chỉ bị rút khỏi Service.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            # /healthz xếp hàng chung event loop với request thật: lúc quá tải nó chậm theo, timeout
+            # 1s mặc định làm mọi replica cùng bị rút khỏi Service một lúc (đo được ở B7).
+            timeoutSeconds: 3
+          # Liveness chỉ hỏi "process còn nhận kết nối không" (TCP), không phụ thuộc Postgres:
+          # Postgres sập mà liveness dùng /healthz thì mọi pod bị restart dây chuyền vô ích.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # Drain khi tắt pod: lúc pod chuyển Terminating, K8s rút nó khỏi Endpoints/DNS và chạy
+          # preStop. Ngủ 5s cho các bên đang định tuyến (Traefik, kube-proxy, client gRPC resolve DNS)
+          # kịp bỏ pod này, rồi mới gửi SIGTERM để app dừng nhận và chờ request dở chạy xong.
+          # Dùng sleep native của K8s (>= 1.30) vì image distroless không có lệnh sleep.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: tmp
+          emptyDir: {}

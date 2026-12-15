@@ -1,0 +1,14 @@
+# Ổ đĩa dùng chung giữa các Job load test (run.sh): seed ghi seed.json, k6 và verify đọc lại.
+# RWO + local-path: PV gắn vào node của pod đầu tiên dùng nó, các Job sau tự được xếp lên node đó.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loadtest-data
+  namespace: ticketing
+  labels:
+    app.kubernetes.io/component: loadtest
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,99 @@
+# Catalog: Nest chỉ chạy gRPC :50052, có grpc.health.v1 nên dùng gRPC probe native như service Go.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  labels:
+    app: catalog
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: catalog
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
+      terminationGracePeriodSeconds: 30
+      # Chia đều replica lên các node (maxSkew 1): mất một worker thì service vẫn còn pod ở node kia.
+      # nodeTaintsPolicy Honor: không tính node control-plane (taint NoSchedule) là một "vùng" trống,
+      # nếu không thì scheduler đòi đặt pod lên đó để cân và pod thứ 3 sẽ kẹt Pending.
+      # matchLabelKeys pod-template-hash: chỉ tính pod cùng phiên bản, rolling update không bị kẹt
+      # vì pod cũ đang chiếm chỗ.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: catalog
+          matchLabelKeys: ["pod-template-hash"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # user node
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: catalog
+          image: ticketing/catalog
+          ports:
+            - name: grpc
+              containerPort: 50052
+          envFrom:
+            - configMapRef:
+                name: catalog-config
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/catalog_db
+          # Node khởi động chậm hơn Go (nạp module, proto): startupProbe cho tối đa 60s,
+          # liveness chỉ bắt đầu tính sau khi startup thành công.
+          startupProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 50052
+            periodSeconds: 10
+            failureThreshold: 3
+          # Drain khi tắt pod: lúc pod chuyển Terminating, K8s rút nó khỏi Endpoints/DNS và chạy
+          # preStop. Ngủ 5s cho các bên đang định tuyến (Traefik, kube-proxy, client gRPC resolve DNS)
+          # kịp bỏ pod này, rồi mới gửi SIGTERM để app dừng nhận và chờ request dở chạy xong.
+          # Dùng sleep native của K8s (>= 1.30) vì image distroless không có lệnh sleep.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        # Root filesystem chỉ đọc; Node/thư viện nào cần file tạm thì ghi vào đây.
+        - name: tmp
+          emptyDir: {}

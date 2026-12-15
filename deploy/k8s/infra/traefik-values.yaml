@@ -1,0 +1,72 @@
+# Values cho chart traefik/traefik (phiên bản ghim trong Makefile: TRAEFIK_CHART), cài bởi `make k8s-up`
+# vào namespace traefik. Là ingress controller của cluster: đọc các tài nguyên Ingress và
+# Middleware (CRD) rồi định tuyến request từ ngoài vào Service.
+# Dùng Traefik thay cho ingress-nginx của plan vì ingress-nginx đã ngừng bảo trì từ 3/2026.
+#
+# Đường đi của request: máy host :80 → (extraPortMappings của kind-config.yaml) cổng 80 của node
+# control-plane → hostPort 80 của pod Traefik (Traefik nghe 8000 bên trong) → Service của app.
+
+deployment:
+  replicas: 1
+
+# Chỉ node control-plane map cổng 80 ra host, nên pod Traefik phải nằm đúng ở đó: chọn theo nhãn
+# ingress-ready (đặt trong kind-config.yaml) và chịu được taint NoSchedule của control-plane.
+nodeSelector:
+  ingress-ready: "true"
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+# hostPort chỉ một pod trên một node giữ được: rolling update kiểu mặc định (tạo pod mới trước)
+# sẽ kẹt Pending vì pod cũ còn giữ cổng 80. Tắt pod cũ trước (mất ingress vài giây khi nâng cấp).
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+
+ports:
+  web:
+    hostPort: 80
+  # Chưa dùng HTTPS ở môi trường dev.
+  websecure:
+    expose:
+      default: false
+
+# Không có cloud nên Service LoadBalancer sẽ Pending mãi; traffic đã vào qua hostPort.
+service:
+  spec:
+    type: ClusterIP
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+providers:
+  kubernetesIngress:
+    enabled: true
+  # Cần cho Middleware (cắt prefix /api, /pay, sau này rate limit ở B6).
+  kubernetesCRD:
+    enabled: true
+
+additionalArguments:
+  # Kết nối rảnh tới backend phải được Traefik đóng TRƯỚC khi backend tự đóng. Gateway giữ
+  # keep-alive 65s (services/gateway/src/main.ts, xem M7); mặc định của Traefik là 90s, nghĩa là
+  # gateway đóng socket rảnh trước, Traefik gửi request lên socket vừa bị đóng → 502.
+  - --serversTransport.forwardingTimeouts.idleConnTimeout=30s
+  # Số kết nối rảnh giữ lại cho MỖI backend (mặc định 200). Load test 5.000 VU (B7) có hàng nghìn
+  # request đồng thời: kết nối vượt 200 bị đóng sau mỗi response rồi phải dial lại, Traefik ăn 5,2
+  # core chỉ để mở/đóng TCP và gateway phải accept liên tục. Tương đương `keepalive 512` (mỗi
+  # worker) của nginx gateway-lb ở compose.
+  - --serversTransport.maxIdleConnsPerHost=2000
+
+# Mỗi kết nối tốn vài chục KB (goroutine + buffer, cả phía client lẫn phía backend). Load test 5.000
+# VU (B7) mở ~6.300 kết nối cùng lúc: với limit 256Mi Traefik GC liên tục rồi bị OOMKilled, request
+# treo rồi connection refused (đo được 20 RPS). 1Gi để dư cho đỉnh đó.
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 1Gi

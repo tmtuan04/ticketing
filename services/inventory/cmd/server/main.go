@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/health"
 	// [Go] Đặt alias khi import: tên package gốc là grpc_health_v1, ta gọi nó là healthpb.
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 
 	// Code Go sinh ra từ file .proto (thư mục gen/go ở gốc repo).
@@ -54,6 +55,10 @@ func main() {
 	// [Go] os.Args[0] là đường dẫn binary, os.Args[1:] là các tham số dòng lệnh.
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
+	}
+	// Job migrate trên K8s chạy cùng image: /inventory migrate (xem migrate.go).
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(migrateUp())
 	}
 
 	// [Go] Mẫu phổ biến: main() chỉ gọi run() và xử lý lỗi một chỗ. Lý do: os.Exit() thoát
@@ -117,7 +122,17 @@ func run() error {
 	}
 
 	// --- Redis ------------------------------------------------------------------
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
+	// Redis chỉ là lớp lọc nhanh nên phải thất bại nhanh để còn đi tiếp xuống Postgres. Mặc định của
+	// go-redis (đọc/ghi chờ 3s, thử lại 3 lần) làm mỗi lần giữ ghế chờ quá deadline 3s của gateway
+	// khi Redis chết cứng (đo ở B8: kill pod Redis giữa tải → hơn 1.000 lỗi 504). Lua của ta chạy
+	// dưới 1ms nên 300ms vẫn dư rất nhiều; quá hạn thì kết nối bị bỏ, lần sau dial lại.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:         cfg.RedisAddr,
+		DialTimeout:  500 * time.Millisecond,
+		ReadTimeout:  300 * time.Millisecond,
+		WriteTimeout: 300 * time.Millisecond,
+		MaxRetries:   -1, // -1 = không thử lại (0 là mặc định 3 lần)
+	})
 	defer rdb.Close()
 	if err := rdb.Ping(pingCtx).Err(); err != nil {
 		// Redis chỉ là lớp lọc nhanh: thiếu Redis thì chậm hơn nhưng vẫn đúng.
@@ -142,11 +157,23 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	// Interceptor = middleware của gRPC: chạy bao quanh mọi RPC (log, bắt panic...).
-	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)))
+	srv := grpc.NewServer(
+		// Interceptor = middleware của gRPC: chạy bao quanh mọi RPC (log, bắt panic...).
+		grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)),
+		// Client tự cân bằng tải (round_robin trên DNS của Service headless) chỉ biết danh sách
+		// pod lúc resolve DNS. Đóng mỗi kết nối sau MaxConnectionAge (gửi GOAWAY, RPC đang chạy
+		// có thêm Grace để xong) buộc client resolve lại định kỳ và thấy pod mới khi scale.
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge:      cfg.MaxConnectionAge,
+			MaxConnectionAgeGrace: 10 * time.Second,
+		}),
+		// Cho phép client ping keepalive mỗi >= 5s (mặc định server chỉ chấp nhận 5 phút, ping dày hơn
+		// bị đóng kết nối "too_many_pings"). Client ping để phát hiện pod chết cứng (B8).
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second}),
+	)
 	// Đăng ký implementation của InventoryService (định nghĩa trong .proto) vào server.
 	inventoryv1.RegisterInventoryServiceServer(srv, grpcserver.New(svc, log))
-	// Health service chuẩn của gRPC: để docker healthcheck / load balancer hỏi "còn sống không".
+	// Health service chuẩn của gRPC: để docker healthcheck / K8s probe hỏi "còn sống không".
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(srv, hs)
 	reflection.Register(srv) // cho grpcurl gọi thử mà không cần file .proto
@@ -159,6 +186,10 @@ func run() error {
 	// `func() { ... }` là hàm ẩn danh (closure), dùng được biến bên ngoài như ctx, cfg, log.
 	var wg sync.WaitGroup
 	wg.Go(func() { reaper.New(svc, cfg.ReaperInterval, cfg.ReaperBatchSize, log).Run(ctx) })
+	// Readiness theo Postgres, hỏi bằng tên service (K8s readinessProbe), xem readiness.go.
+	wg.Go(func() {
+		grpcserver.WatchReadiness(ctx, hs, inventoryv1.InventoryService_ServiceDesc.ServiceName, pool, 5*time.Second, log)
+	})
 
 	// srv.Serve chặn (block) cho tới khi server dừng, nên chạy nó trong goroutine riêng,
 	// còn goroutine chính đi xuống dưới chờ tín hiệu tắt.

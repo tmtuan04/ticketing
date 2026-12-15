@@ -1,0 +1,46 @@
+# `prisma migrate deploy` cho catalog_db. Dùng image riêng ticketing/catalog-migrate (target `migrate`
+# của services/catalog/Dockerfile, có prisma CLI trong devDependencies); image chạy app không có CLI.
+# Cùng một tag với image app (make k8s-images build cả hai) nên migration luôn khớp code.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-migrate
+  labels:
+    app: catalog-migrate
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: catalog-migrate
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # user node của image node:24-alpine (HOME=/home/node ghi được cho npx)
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ticketing/catalog-migrate
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/catalog_db
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

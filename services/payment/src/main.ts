@@ -19,6 +19,12 @@ async function bootstrap() {
     logger: new ConsoleLogger({ json: true, logLevels: config.logLevels }),
   });
   configureApp(app);
+  // Đứng sau ingress (Traefik trên K8s) giữ kết nối keep-alive: Node mặc định đóng socket rảnh sau
+  // 5s, ngắn hơn thời gian giữ kết nối rảnh của ingress (30s), nên ingress có thể gửi request lên
+  // socket vừa bị đóng => 502. Giống gateway/src/main.ts: backend phải giữ lâu hơn ingress.
+  const server = app.getHttpServer();
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   await app.listen(config.port);
 }
 

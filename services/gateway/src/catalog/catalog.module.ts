@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ClientsModule, Transport } from '@nestjs/microservices';
+import { GRPC_CLIENT_CHANNEL_OPTIONS } from '../common/grpc-client';
 import { APP_CONFIG, type AppConfig } from '../config';
 import { InventoryModule } from '../inventory/inventory.module';
 import { AdminCatalogController } from './admin-catalog.controller';
@@ -21,6 +22,7 @@ import { EventsController } from './events.controller';
             package: TICKETING_CATALOG_V1_PACKAGE_NAME,
             protoPath: 'ticketing/catalog/v1/catalog.proto',
             url: config.catalogGrpcUrl,
+            channelOptions: GRPC_CLIENT_CHANNEL_OPTIONS,
             // giống InventoryModule: khớp với kiểu ts-proto sinh ra
             loader: { includeDirs: [config.protoDir], keepCase: false, longs: String, defaults: true, arrays: true },
           },

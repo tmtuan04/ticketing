@@ -1,0 +1,92 @@
+# Inventory: gRPC :50051 + reaper chạy nền (FOR UPDATE SKIP LOCKED nên nhiều replica an toàn).
+# Client gọi qua Service headless inventory-headless với round_robin (xem service.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+  labels:
+    app: inventory
+spec:
+  # Không ghi replicas: số bản do HPA (hpa.yaml) quyết định. Ghi ở đây thì mỗi lần
+  # `kubectl apply` sẽ đặt lại về giá trị này, giành quyền với HPA.
+  selector:
+    matchLabels:
+      app: inventory
+  template:
+    metadata:
+      labels:
+        app: inventory
+    spec:
+      # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
+      terminationGracePeriodSeconds: 30
+      # Chia đều replica lên các node (maxSkew 1): mất một worker thì service vẫn còn pod ở node kia.
+      # nodeTaintsPolicy Honor: không tính node control-plane (taint NoSchedule) là một "vùng" trống,
+      # nếu không thì scheduler đòi đặt pod lên đó để cân và pod thứ 3 sẽ kẹt Pending.
+      # matchLabelKeys pod-template-hash: chỉ tính pod cùng phiên bản, rolling update không bị kẹt
+      # vì pod cũ đang chiếm chỗ.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: inventory
+          matchLabelKeys: ["pod-template-hash"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # user nonroot của distroless
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: inventory
+          image: ticketing/inventory
+          ports:
+            - name: grpc
+              containerPort: 50051
+          envFrom:
+            - configMapRef:
+                name: inventory-config
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/inventory_db?sslmode=disable
+          # gRPC probe có sẵn của K8s (kubelet gọi grpc.health.v1.Health/Check):
+          # - readiness hỏi theo tên service: SERVING chỉ khi ping được Postgres
+          #   (internal/grpcserver/readiness.go), không được thì pod bị rút khỏi DNS/Service.
+          # - liveness hỏi service "": SERVING khi process còn sống, Postgres sập không restart pod.
+          readinessProbe:
+            grpc:
+              port: 50051
+              service: ticketing.inventory.v1.InventoryService
+            periodSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 10
+            failureThreshold: 3
+          # Drain khi tắt pod: lúc pod chuyển Terminating, K8s rút nó khỏi Endpoints/DNS và chạy
+          # preStop. Ngủ 5s cho các bên đang định tuyến (Traefik, kube-proxy, client gRPC resolve DNS)
+          # kịp bỏ pod này, rồi mới gửi SIGTERM để app dừng nhận và chờ request dở chạy xong.
+          # Dùng sleep native của K8s (>= 1.30) vì image distroless không có lệnh sleep.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "2"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

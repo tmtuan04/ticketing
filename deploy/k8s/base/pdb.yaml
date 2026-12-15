@@ -1,0 +1,52 @@
+# PDB (B6): drain node hay nâng cấp cluster chỉ được đuổi mỗi lần 1 pod của mỗi service.
+# maxUnavailable thay vì minAvailable: 1 như PLAN, vì minAvailable 1 với service 1 bản (overlay dev)
+# sẽ chặn drain vĩnh viễn; maxUnavailable 1 vẫn đúng ý khi có từ 2 bản trở lên.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inventory
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: inventory
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: catalog
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: order
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: payment
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: payment
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: gateway

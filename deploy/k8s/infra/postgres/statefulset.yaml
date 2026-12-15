@@ -1,0 +1,124 @@
+# Postgres 1 instance, một DB cho mỗi service (giống compose).
+# StatefulSet thay vì Deployment: pod có tên cố định (postgres-0) và luôn gắn lại đúng PVC
+# data-postgres-0, nên xóa pod thì pod mới lên vẫn thấy dữ liệu cũ.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  # Xóa hay scale StatefulSet đều giữ lại PVC (mặc định của K8s, ghi rõ để khỏi phải đoán).
+  # Muốn xóa dữ liệu thật: `kubectl -n ticketing delete pvc data-postgres-0`.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # Phải dài hơn thời gian preStop dừng Postgres (-t 50 bên dưới).
+      terminationGracePeriodSeconds: 60
+      # Chạy thẳng bằng user postgres của image alpine (uid 70) thay cho root, entrypoint
+      # sẽ bỏ qua bước su-exec. Thư mục của local-path-provisioner có quyền 0777 nên ghi được.
+      securityContext:
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          # Đo ở B8 (kill cứng pod giữa lúc tải):
+          # - tcp_keepalives_*: pod chết cứng không kịp đóng kết nối, Postgres giữ kết nối "ma" tới khi
+          #   keepalive của hệ điều hành (2 giờ) phát hiện; mỗi pod order/payment để lại 10-12 kết
+          #   nối. Rút xuống ~60s (30s + 3 x 10s).
+          # - max_connections 200 (mặc định 100): pool mỗi pod (pgx max(4, số CPU) = 12, Prisma/pg 10)
+          #   nhân số pod khi HPA giãn (gateway tới 6, inventory tới 4) vượt 100, payment nhận
+          #   "too many clients already". Compose cố định số container nên chưa từng chạm.
+          args:
+            - -c
+            - max_connections=200
+            - -c
+            - tcp_keepalives_idle=30
+            - -c
+            - tcp_keepalives_interval=10
+            - -c
+            - tcp_keepalives_count=3
+          ports:
+            - name: postgres
+              containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: postgres-auth
+          env:
+            # Thư mục con trong volume: initdb đòi thư mục dữ liệu trống, còn gốc volume có thể
+            # chứa file của hệ thống (vd lost+found trên ổ ext4).
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          # Lần khởi động đầu, entrypoint chạy initdb + init.sql với một server tạm chỉ nghe
+          # unix socket, nên pg_isready qua TCP 127.0.0.1 chỉ thành công khi server thật đã lên.
+          # startupProbe cho tối đa ~2 phút trước khi liveness bắt đầu tính.
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 5
+            failureThreshold: 3
+          # Ngưỡng rộng: Postgres chậm vì tải cao không phải lý do để restart nó.
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          lifecycle:
+            # K8s gửi SIGTERM, với Postgres là "smart shutdown": chờ mọi client tự ngắt kết nối,
+            # mà pool của các service thì không bao giờ tự ngắt, nên sẽ bị SIGKILL hết thời gian
+            # chờ rồi phải crash recovery ở lần lên sau. Dừng kiểu "fast" (hủy kết nối, checkpoint
+            # rồi thoát sạch) trước khi SIGTERM được gửi.
+            preStop:
+              exec:
+                command: ["sh", "-c", "pg_ctl -D \"$PGDATA\" -m fast -w -t 50 stop"]
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+        # /dev/shm mặc định của container chỉ 64 MiB, không đủ cho parallel query của Postgres.
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # Không ghi storageClassName: dùng class mặc định "standard" (local-path) của kind.
+        resources:
+          requests:
+            storage: 5Gi

@@ -1,0 +1,17 @@
+# Các service của hệ thống (hạ tầng nằm riêng ở ../infra).
+# Base là cấu hình đầy đủ (2 bản mỗi service, HPA 2-4); overlays/dev và overlays/loadtest chỉnh lại.
+# Không apply trực tiếp: image ở đây không có tag. `make k8s-deploy` sinh deploy/k8s/.build/
+# (gitignore) trỏ về overlay K8S_ENV (mặc định dev) và gắn tag image vừa build bởi `make k8s-images`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ticketing
+resources:
+  - inventory
+  - catalog
+  - order
+  - payment
+  - gateway
+  - ingress.yaml
+  - networkpolicy.yaml
+  - hpa.yaml
+  - pdb.yaml

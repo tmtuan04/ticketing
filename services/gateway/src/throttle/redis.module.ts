@@ -17,6 +17,11 @@ export const REDIS = Symbol('REDIS');
           lazyConnect: true,
           enableOfflineQueue: false,
           maxRetriesPerRequest: 1,
+          // Pod Redis chết cứng (đo ở B8) không đóng TCP: lệnh gửi vào kết nối cũ không bao giờ có trả
+          // lời, enableOfflineQueue không giúp được vì ioredis vẫn tưởng đang kết nối, request treo tới
+          // 60s. Hết 1s thì lệnh lỗi (rate limit fail-open), storage dựng lại kết nối (xem
+          // RedisThrottlerStorage). 1s chứ không ngắn hơn: lúc quá tải event loop trễ vài trăm ms.
+          commandTimeout: 1000,
         });
         redis.on('error', (err: Error) => log.warn(`redis error: ${err.message}`));
         try {

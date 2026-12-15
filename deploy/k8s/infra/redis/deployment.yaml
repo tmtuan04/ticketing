@@ -1,0 +1,47 @@
+# Redis chỉ là bộ lọc nhanh của inventory và nơi đếm rate limit của gateway: mất dữ liệu vẫn đúng
+# (Postgres là nguồn sự thật), nên không cần PVC, và vì thế không cần StatefulSet.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  labels:
+    app: redis
+spec:
+  replicas: 1
+  # Recreate: tắt pod cũ rồi mới tạo pod mới. RollingUpdate mặc định sẽ có lúc 2 Redis cùng nhận
+  # request qua Service, mỗi cái giữ một nửa trạng thái hold. Postgres vẫn chặn được bán vượt,
+  # nhưng không có lý do gì để tự tạo ra tình huống đó.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          # Tắt RDB/AOF: không có volume nên snapshot chỉ tốn fork + I/O mà không giữ được gì.
+          args: ["--save", "", "--appendonly", "no"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 10
+            failureThreshold: 3

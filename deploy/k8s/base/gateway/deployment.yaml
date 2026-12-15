@@ -1,0 +1,106 @@
+# Gateway: REST :3000 (qua ingress /api). Gọi gRPC tới catalog, inventory, order; Redis cho rate limit.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app: gateway
+spec:
+  # Không ghi replicas: số bản do HPA (hpa.yaml) quyết định. Ghi ở đây thì mỗi lần
+  # `kubectl apply` sẽ đặt lại về giá trị này, giành quyền với HPA.
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      # Phải lớn hơn preStop (5s) + thời gian app tự dừng (Go: tối đa 10s GracefulStop).
+      terminationGracePeriodSeconds: 30
+      # Chia đều replica lên các node (maxSkew 1): mất một worker thì service vẫn còn pod ở node kia.
+      # nodeTaintsPolicy Honor: không tính node control-plane (taint NoSchedule) là một "vùng" trống,
+      # nếu không thì scheduler đòi đặt pod lên đó để cân và pod thứ 3 sẽ kẹt Pending.
+      # matchLabelKeys pod-template-hash: chỉ tính pod cùng phiên bản, rolling update không bị kẹt
+      # vì pod cũ đang chiếm chỗ.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: gateway
+          matchLabelKeys: ["pod-template-hash"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: ticketing/gateway
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: gateway-config
+            - secretRef:
+                name: gateway-secret
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/auth_db
+          # startupProbe hỏi /healthz (Postgres): pod chỉ nhận traffic lần đầu khi đã nối được DB.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          # Readiness bằng TCP, KHÔNG hỏi /healthz (đo ở B7): /healthz chạy chung event loop với request
+          # thật, lúc quá tải (5.000 VU) nó trễ quá cả 3s, mọi replica cùng bị rút khỏi Service và
+          # Traefik trả 503 cho ~55% request. Rút pod quá tải chỉ đẩy tải sang pod khác rồi sập dây
+          # chuyền. Postgres sập cũng không nên rút gateway: giữ ghế/đặt đơn chỉ cần gRPC + Redis,
+          # Postgres chỉ phục vụ auth. TCP do kernel nhận (backlog 4096) nên không bị event loop chặn.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # Drain khi tắt pod: lúc pod chuyển Terminating, K8s rút nó khỏi Endpoints/DNS và chạy
+          # preStop. Ngủ 5s cho các bên đang định tuyến (Traefik, kube-proxy, client gRPC resolve DNS)
+          # kịp bỏ pod này, rồi mới gửi SIGTERM để app dừng nhận và chờ request dở chạy xong.
+          # Dùng sleep native của K8s (>= 1.30) vì image distroless không có lệnh sleep.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: tmp
+          emptyDir: {}

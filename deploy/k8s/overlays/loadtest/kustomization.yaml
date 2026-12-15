@@ -1,0 +1,62 @@
+# Overlay loadtest (Phase 4 M9, tương đương deploy/docker-compose.loadtest.yml): nhiều bản hơn,
+# nới rate limit của gateway (k6 dùng ít IP), log ít, hạn thanh toán ngắn để full_flow thấy cả
+# nhánh hết hạn. Dùng: K8S_ENV=loadtest make k8s-deploy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+
+patches:
+  - target: { kind: HorizontalPodAutoscaler, name: gateway }
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 6
+  # Giới hạn CPU giống docker-compose.loadtest.yml để so được với số đo Phase 3 (loadtest/RESULTS.md):
+  # gateway 1,5 CPU (base 1, Node chạm trần ở 5.000 VU), order 1 CPU (base 2).
+  - target: { kind: Deployment, name: gateway }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: 1500m
+  - target: { kind: Deployment, name: order }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "1"
+  - target: { kind: HorizontalPodAutoscaler, name: inventory }
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 4
+
+# behavior merge: chỉ ghi đè các khóa nêu ở đây, giữ phần còn lại của base. Tên ConfigMap đổi hash
+# nên Deployment tự rolling update khi chuyển overlay.
+configMapGenerator:
+  - name: gateway-config
+    behavior: merge
+    literals:
+      - RATE_LIMIT_DEFAULT=1000000
+      - RATE_LIMIT_HOLD=1000000
+      - RATE_LIMIT_ORDER=1000000
+      - LOG_LEVEL=warn
+  - name: order-config
+    behavior: merge
+    literals:
+      - PAYMENT_TIMEOUT=30s
+      - LOG_LEVEL=warn
+  - name: inventory-config
+    behavior: merge
+    literals:
+      - LOG_LEVEL=warn
+  - name: catalog-config
+    behavior: merge
+    literals:
+      - LOG_LEVEL=warn
+  - name: payment-config
+    behavior: merge
+    literals:
+      - LOG_LEVEL=warn

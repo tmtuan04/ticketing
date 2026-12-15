@@ -30,6 +30,7 @@ type Config struct {
 	ExpiryInterval   time.Duration // chu kỳ timeout worker quét đơn quá hạn
 	ExpiryBatchSize  int32         // số đơn tối đa mỗi transaction của timeout worker
 	LogLevel         slog.Level
+	MaxConnectionAge time.Duration // đóng kết nối gRPC phía server sau khoảng này để client resolve lại DNS
 }
 
 func Load() (Config, error) {
@@ -52,6 +53,7 @@ func Load() (Config, error) {
 	c.ConsumerBackoff = duration("CONSUMER_RETRY_BACKOFF", 200*time.Millisecond, &errs)
 	c.ExpiryInterval = duration("EXPIRY_INTERVAL", 2*time.Second, &errs)
 	c.ExpiryBatchSize = int32(integer("EXPIRY_BATCH_SIZE", 50, &errs))
+	c.MaxConnectionAge = duration("GRPC_MAX_CONNECTION_AGE", 30*time.Second, &errs)
 	if err := c.LogLevel.UnmarshalText([]byte(env("LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))
 	}

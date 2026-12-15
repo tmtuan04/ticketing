@@ -20,7 +20,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
+	"google.golang.org/grpc/resolver/dns"
 
 	catalogv1 "github.com/tmtuan04/ticketing/gen/go/ticketing/catalog/v1"
 	inventoryv1 "github.com/tmtuan04/ticketing/gen/go/ticketing/inventory/v1"
@@ -39,6 +41,10 @@ func main() {
 	// Image distroless không có curl: docker healthcheck gọi "/order healthcheck".
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
+	}
+	// Job migrate trên K8s chạy cùng image: /order migrate (xem migrate.go).
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(migrateUp())
 	}
 	if err := run(); err != nil {
 		slog.Error("order stopped", "err", err)
@@ -70,6 +76,11 @@ func run() error {
 
 	// Kết nối gRPC tới service khác. grpc.NewClient không kết nối ngay (lazy): lần gọi đầu mới
 	// dial, và tự kết nối lại khi mất. Vì vậy order vẫn khởi động được khi inventory chưa lên.
+	//
+	// Resolve lại DNS tối thiểu mỗi 1s (mặc định 30s): khi mọi pod inventory cũ cùng tắt lúc rolling
+	// update, client cần hỏi lại DNS ngay để thấy pod mới thay vì chờ tới 30s. Phải gọi trước mọi
+	// gRPC client (không an toàn khi đổi lúc đang chạy).
+	dns.SetMinResolutionInterval(time.Second)
 	inventoryConn, err := dial(cfg.InventoryGRPCURL)
 	if err != nil {
 		return fmt.Errorf("inventory client: %w", err)
@@ -91,7 +102,18 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)))
+	srv := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(grpcserver.UnaryInterceptor(log)),
+		// Đóng kết nối định kỳ để client (gateway) resolve lại DNS và thấy pod mới khi scale,
+		// giống inventory/cmd/server/main.go.
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge:      cfg.MaxConnectionAge,
+			MaxConnectionAgeGrace: 10 * time.Second,
+		}),
+		// Cho phép client ping keepalive mỗi >= 5s (mặc định server chỉ chấp nhận 5 phút, ping dày hơn
+		// bị đóng kết nối "too_many_pings"). Client ping để phát hiện pod chết cứng (B8).
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second}),
+	)
 	orderv1.RegisterOrderServiceServer(srv, grpcserver.New(svc, log))
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(srv, hs)
@@ -125,6 +147,10 @@ func run() error {
 		cons.Close()
 	})
 	wg.Go(func() { expiry.New(svc, cfg.ExpiryInterval, cfg.ExpiryBatchSize, log).Run(ctx) })
+	// Readiness theo Postgres (K8s readinessProbe hỏi theo tên service), liveness là service "".
+	wg.Go(func() {
+		grpcserver.WatchReadiness(ctx, hs, orderv1.OrderService_ServiceDesc.ServiceName, pool, 5*time.Second, log)
+	})
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(lis) }()
@@ -159,9 +185,41 @@ func run() error {
 }
 
 // dial tạo client connection nội bộ (không TLS) có interceptor chép x-request-id.
+//
+// round_robin: grpc.NewClient mặc định resolve addr bằng DNS. Trỏ addr vào Service headless của K8s
+// (vd inventory-headless:50051) thì DNS trả IP của từng pod, client mở một kết nối tới mỗi pod và
+// chia RPC lần lượt. Mặc định (pick_first) chỉ dùng một kết nối, nên mọi RPC dồn vào một pod.
+// Với compose (DNS chỉ có 1 IP) thì round_robin và pick_first như nhau.
+//
+// retryPolicy: RPC gặp UNAVAILABLE (mọi pod cũ vừa tắt, client chưa resolve lại thấy pod mới) được
+// gửi lại tối đa 3 lần, backoff ngẫu nhiên 50–500ms; retryThrottling tắt retry khi tỉ lệ lỗi cao
+// (upstream sập thật). Chỉ cho InventoryService và CatalogService (đọc hoặc idempotent: HoldSeats
+// có idempotency key, Confirm/Release/Extend gọi lại an toàn).
+// RPC bị từ chối vì GOAWAY (REFUSED_STREAM) thì grpc-go đã tự gửi lại, không tính vào đây.
+// Xem thêm gateway/src/common/grpc-client.ts (cùng cấu hình phía Nest).
+const clientServiceConfig = `{
+  "loadBalancingConfig": [{"round_robin": {}}],
+  "retryThrottling": {"maxTokens": 10, "tokenRatio": 0.1},
+  "methodConfig": [{
+    "name": [{"service": "ticketing.inventory.v1.InventoryService"}, {"service": "ticketing.catalog.v1.CatalogService"}],
+    "retryPolicy": {
+      "maxAttempts": 3,
+      "initialBackoff": "0.05s",
+      "maxBackoff": "0.5s",
+      "backoffMultiplier": 2,
+      "retryableStatusCodes": ["UNAVAILABLE"]
+    }
+  }]
+}`
+
 func dial(addr string) (*grpc.ClientConn, error) {
 	return grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(clientServiceConfig),
+		// Ping khi có RPC đang chạy (10s là mức tối thiểu grpc-go cho phép), không có trả lời sau 3s
+		// thì coi kết nối chết: pod bị kill cứng không kịp đóng TCP, thiếu ping thì RPC gửi vào kết
+		// nối đó treo tới hết deadline (đo ở B8: 91 lỗi 504 khi kill pod order giữa full_flow).
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 3 * time.Second}),
 		grpc.WithChainUnaryInterceptor(grpcserver.PropagateRequestID()),
 	)
 }

@@ -1,0 +1,39 @@
+# HPA (B6) cho 2 service nóng nhất khi flash sale: gateway (REST, JWT, rate limit) và inventory
+# (giữ ghế). Số đo CPU lấy từ metrics-server (cài ở make k8s-up). Ngưỡng tính theo requests
+# (100m), nên 70% = 70m mỗi pod. Overlay chỉnh min/max (dev 1-3, loadtest cao hơn).
+# Deployment của 2 service này không ghi replicas để HPA là nơi duy nhất quyết định.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: gateway }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+  behavior:
+    # Tăng nhanh (flash sale dồn tải trong vài giây), giảm chậm: chờ 2 phút CPU thấp liên tục mới
+    # bớt pod, tránh co rồi lại giãn giữa các đợt tải. Mặc định của K8s là 5 phút.
+    scaleDown:
+      stabilizationWindowSeconds: 120
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: inventory
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: inventory }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 120

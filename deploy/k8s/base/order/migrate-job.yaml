@@ -1,0 +1,46 @@
+# Migration order_db bằng chính image order (`/order migrate`), giống base/inventory/migrate-job.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: order-migrate
+  labels:
+    app: order-migrate
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: order-migrate
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ticketing/order
+          args: ["migrate"]
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL
+              value: postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/order_db?sslmode=disable
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

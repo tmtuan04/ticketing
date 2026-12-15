@@ -1,0 +1,53 @@
+# Chạy migration của inventory_db bằng chính image của service (`/inventory migrate`, migration
+# nhúng trong binary). Job không sửa được sau khi tạo, nên `make k8s-deploy` xóa Job cũ, apply
+# Job mới và chờ Complete rồi mới apply Deployment: pod chạy code mới chỉ lên khi schema đã mới.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: inventory-migrate
+  labels:
+    app: inventory-migrate
+    app.kubernetes.io/component: migrate
+spec:
+  # Lỗi (vd Postgres chưa sẵn sàng) thì tạo pod mới, chờ lâu dần (10s, 20s, 40s...), tối đa 4 lần.
+  backoffLimit: 4
+  template:
+    metadata:
+      # Không dùng nhãn app: inventory, nếu không Service inventory sẽ chọn cả pod này.
+      labels:
+        app: inventory-migrate
+        app.kubernetes.io/component: migrate
+    spec:
+      # Never: pod lỗi được giữ lại để xem log (`kubectl logs`), Job tạo pod mới để thử lại.
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # user nonroot của distroless
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ticketing/inventory
+          args: ["migrate"]
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_USER }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: POSTGRES_PASSWORD }
+            # $(VAR) được K8s thay bằng biến khai báo phía trên trong cùng container.
+            # Mật khẩu có ký tự đặc biệt của URL (@ : / ?) thì phải percent-encode trong Secret.
+            - name: DATABASE_URL
+              value: postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/inventory_db?sslmode=disable
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
